@@ -355,9 +355,15 @@ button[aria-pressed="true"] {
 /* Tokens inside a heading keep the heading colour. */
 .typ-heading :not(.typ-error) { color: inherit; }
 
+#toolbar,
 #formatbar {
   flex-wrap: wrap;
   overflow: visible;
+}
+
+#toolbar select.menu {
+  width: 104px;
+  flex: none;
 }
 
 body:has(#panes[data-view="preview"]) #formatbar {

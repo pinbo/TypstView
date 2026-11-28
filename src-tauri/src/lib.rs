@@ -1,9 +1,11 @@
 pub mod bibliography;
 pub mod constructs;
 pub mod engine;
+pub mod export;
 mod files;
 pub mod ide;
 pub mod markdown;
+pub mod project;
 #[cfg(target_os = "macos")]
 mod menu;
 
@@ -12,7 +14,8 @@ use std::sync::{Arc, Mutex};
 
 use bibliography::{BibEntry, NewEntry};
 use constructs::{Construct, Detection};
-use engine::{CompileOutput, Diagnostic, Engine};
+use engine::{CompileOutput, Engine};
+use export::{Format, Outcome};
 use ide::{Completions, Hover, SymbolEntry};
 use tauri::State;
 
@@ -55,27 +58,44 @@ async fn compile(
         .await
 }
 
-/// Export the editor buffer as PDF. Compile errors are returned as data.
+/// Export the editor buffer. Compile errors are returned as data.
 #[tauri::command]
-async fn export_pdf(
+async fn export_document(
     compiler: State<'_, Compiler>,
     path: Option<PathBuf>,
     text: String,
     target: PathBuf,
-) -> Result<Vec<Diagnostic>, String> {
-    if path.as_deref() == Some(target.as_path()) {
-        return Err("refusing to overwrite the source document".into());
-    }
+    format: Format,
+    overwrite: bool,
+) -> Result<Outcome, String> {
+    let source = path.clone();
     let result = compiler
-        .run(move |engine| engine.pdf(path.as_deref(), text))
+        .run(move |engine| {
+            let path = source.as_deref();
+            let single = |bytes| (vec![bytes], Vec::new());
+            match format {
+                Format::Pdf => engine.pdf(path, text).map(single).map(Ok),
+                Format::Html => engine
+                    .html(path, text)
+                    .map(|(html, warnings)| Ok((vec![html.into_bytes()], warnings))),
+                Format::Png { .. } | Format::Svg => engine.paged(path, text).map(|document| {
+                    export::images(&document, format).map(|pages| (pages, Vec::new()))
+                }),
+            }
+        })
         .await?;
     match result {
-        Ok(pdf) => {
-            files::write_atomic(&target, &pdf)?;
-            Ok(Vec::new())
+        Ok(rendered) => {
+            let (contents, warnings) = rendered?;
+            export::write(path.as_deref(), &target, &contents, overwrite, warnings)
         }
-        Err(diagnostics) => Ok(diagnostics),
+        Err(diagnostics) => Ok(Outcome::Failed { diagnostics }),
     }
+}
+
+#[tauri::command]
+async fn create_project(parent: PathBuf, name: String) -> Result<project::Created, String> {
+    project::create(&parent, &name)
 }
 
 #[tauri::command]
@@ -217,7 +237,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             compile,
-            export_pdf,
+            export_document,
+            create_project,
             highlight,
             highlight_classes,
             read_file,

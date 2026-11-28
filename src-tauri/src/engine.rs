@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use typst::diag::{FileError, FileResult, Severity, SourceDiagnostic};
-use typst::foundations::{Bytes, Datetime, Duration};
+use typst::foundations::{Bytes, Datetime, Duration, Output};
 use typst::syntax::{
     highlight, DiagSpan, FileId, LinkedNode, RootedPath, Source, VirtualPath, VirtualRoot,
 };
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
-use typst::{Library, LibraryExt, World, WorldExt};
+use typst::{Feature, Library, LibraryExt, World, WorldExt};
 use typst_kit::datetime::Time;
 use typst_kit::downloader::SystemDownloader;
 use typst_kit::files::{FileLoader, FileStore, FsRoot};
@@ -56,6 +56,8 @@ impl FileLoader for Loader {
 
 pub struct Engine {
     library: LazyHash<Library>,
+    /// Used instead of `library` while exporting HTML; built on first use.
+    html_library: Option<LazyHash<Library>>,
     fonts: FontStore,
     files: FileStore<Loader>,
     time: Time,
@@ -144,6 +146,7 @@ impl Engine {
 
         Self {
             library: LazyHash::new(Library::default()),
+            html_library: None,
             fonts,
             files: FileStore::new(loader),
             time: Time::system(),
@@ -169,8 +172,8 @@ impl Engine {
         self.time.reset();
     }
 
-    fn run(&self) -> (Option<PagedDocument>, Vec<Diagnostic>) {
-        let result = typst::compile::<PagedDocument>(self);
+    fn run<D: Output>(&self) -> (Option<D>, Vec<Diagnostic>) {
+        let result = typst::compile::<D>(self);
         let mut diagnostics = Vec::new();
         let document = match result.output {
             Ok(document) => Some(document),
@@ -194,7 +197,7 @@ impl Engine {
         known: &[String],
     ) -> CompileOutput {
         self.set_document(path, text);
-        let (document, diagnostics) = self.run();
+        let (document, diagnostics) = self.run::<PagedDocument>();
         let pages = document.as_ref().map(|document| {
             let options = typst_svg::SvgOptions::default();
             document
@@ -220,15 +223,53 @@ impl Engine {
         CompileOutput { pages, diagnostics }
     }
 
-    /// Compile to PDF bytes, or return the errors that prevented it.
-    pub fn pdf(&mut self, path: Option<&Path>, text: String) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    /// The paged form of the document, or the errors that prevented it.
+    pub(crate) fn paged(
+        &mut self,
+        path: Option<&Path>,
+        text: String,
+    ) -> Result<PagedDocument, Vec<Diagnostic>> {
         self.set_document(path, text);
         let (document, diagnostics) = self.run();
+        document.ok_or(diagnostics)
+    }
+
+    /// Compile to PDF bytes, or return the errors that prevented it.
+    pub fn pdf(&mut self, path: Option<&Path>, text: String) -> Result<Vec<u8>, Vec<Diagnostic>> {
+        let document = self.paged(path, text)?;
+        typst_pdf::pdf(&document, &typst_pdf::PdfOptions::default())
+            .map_err(|errors| errors.iter().map(|d| self.convert(d)).collect())
+    }
+
+    /// Compile to a single HTML page. Returns it with any warnings, or the
+    /// errors that prevented it. Typst's HTML export is still experimental, so
+    /// the feature is switched on only here.
+    pub fn html(
+        &mut self,
+        path: Option<&Path>,
+        text: String,
+    ) -> Result<(String, Vec<Diagnostic>), Vec<Diagnostic>> {
+        self.set_document(path, text);
+        let mut library = self.html_library.take().unwrap_or_else(|| {
+            let features = [Feature::Html].into_iter().collect();
+            LazyHash::new(Library::builder().with_features(features).build())
+        });
+        std::mem::swap(&mut self.library, &mut library);
+        let (document, mut diagnostics) = self.run::<typst_html::HtmlDocument>();
+        std::mem::swap(&mut self.library, &mut library);
+        self.html_library = Some(library);
+
         let Some(document) = document else {
             return Err(diagnostics);
         };
-        typst_pdf::pdf(&document, &typst_pdf::PdfOptions::default())
-            .map_err(|errors| errors.iter().map(|d| self.convert(d)).collect())
+        let options = typst_html::HtmlOptions { pretty: true };
+        match typst_html::html(&document, &options) {
+            Ok(html) => Ok((html, diagnostics)),
+            Err(errors) => {
+                diagnostics.extend(errors.iter().map(|d| self.convert(d)));
+                Err(diagnostics)
+            }
+        }
     }
 
     /// The last compiled document, if it belongs to the file at `path`.
@@ -252,7 +293,7 @@ impl Engine {
         let preamble = definitions(document);
         let mut attempt = |preamble: &str| {
             self.set_document(path, format!("{preamble}{PAGE}{snippet}\n"));
-            let (output, diagnostics) = self.run();
+            let (output, diagnostics) = self.run::<PagedDocument>();
             match output.as_ref().and_then(|d| d.pages().first()) {
                 Some(page) => Ok(typst_svg::svg(page, &Default::default())),
                 None => Err(diagnostics),

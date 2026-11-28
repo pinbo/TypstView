@@ -18,7 +18,9 @@ This is a first version. It has been **run only on macOS (Apple Silicon)**. See
   listed in a panel. Click an entry for the open document to jump to it. While the
   document has errors, the last good preview stays visible, dimmed.
 - New, open, save, save as, drag and drop, and `typstview file.typ` on the command line.
-- PDF export of the current buffer.
+- New projects with a Git repository (see [Projects](#projects)).
+- Export of the current buffer as PDF, PNG, SVG or HTML (see
+  [Export](#export)).
 - Preview zoom and fit to width.
 - Search and replace in the open file, undo/redo, bracket matching and closing.
 - Light and dark appearance, following the system.
@@ -27,6 +29,47 @@ This is a first version. It has been **run only on macOS (Apple Silicon)**. See
   program, and saves that go through a temporary file.
 - CRLF line endings and a UTF-8 BOM are preserved. (A file that mixes line
   endings is saved with CRLF.)
+
+## Projects
+
+**New Project** (File → New Project… on macOS, Mod+Shift+N) asks for a name and
+a location, creates the folder and opens its `main.typ`. The folder must be new
+or empty; nothing is ever replaced.
+
+```
+main.typ                    the document: applies the template, includes sections
+template.typ                page (US Letter, 1in), font (Libertinus Serif 12pt), headings
+sections/introduction.typ   the first part of the text
+refs.bib                    bibliography with one example entry
+figures/                    images
+README.md
+.gitignore                  ignores exports of main.typ and OS clutter
+```
+
+It then runs `git init`, using the Git installed on your computer. It makes **no
+commit**. If Git is missing or fails, the files are still created and the app
+says so. A `typst.toml` is not included: Typst uses it for packages, not
+documents. TypstView treats the folder of the open file as the project root, so
+files in `sections/` cannot be compiled on their own if they refer to files
+outside that folder.
+
+## Export
+
+**Export PDF** (Mod+E) is on the toolbar; the **Export as…** menu next to it (or
+the macOS File menu) has the others. All export what is in the editor, saved or
+not.
+
+- **PNG** asks for a resolution (72, 144, 300 or 600 ppi). Very large pages are
+  refused.
+- **PNG and SVG** make one file per page. With several pages, `name.png` becomes
+  `name-1.png`, `name-2.png`, … (zero-padded from ten pages), and the app asks
+  before replacing any of those.
+- **HTML** is a single page and uses Typst's HTML export, which is **experimental
+  and incomplete**. Page settings are ignored, and some layout is not just
+  ignored but **drops its contents**: for example, text inside `#align(center)[..]`
+  is left out. `#set align(center)` keeps the text. Warnings are shown after the
+  export (hover the status bar message to read all of them); check the result
+  before using it.
 
 ## Editing help
 
@@ -191,6 +234,7 @@ hand on each platform.
 | Action | Keys |
 |---|---|
 | New / Open / Save / Save As | Mod+N / Mod+O / Mod+S / Mod+Shift+S |
+| New project | Mod+Shift+N |
 | Export PDF | Mod+E |
 | Editor only / Split / Preview only | Mod+1 / Mod+2 / Mod+3 |
 | Toggle line wrapping | Alt/Option+Z |
@@ -221,7 +265,8 @@ hand on each platform.
 
 Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 
-- **Automated:** 31 Rust tests cover compiling and PDF output, error positions,
+- **Automated:** 36 Rust tests cover compiling and PDF output, PNG, SVG and HTML
+  export, page file naming, project creation (including `git init`), error positions,
   highlighting, file writing, autocomplete, hover and symbols, reading and
   rewriting every construct (including refusal of those it cannot keep),
   Markdown conversion and bibliography files. 8 Node tests cover the formatting
@@ -246,6 +291,12 @@ Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 - **Text color:** one Node test, plus a try in the browser harness with the real
   compiler (apply, custom color, remove, a whole equation, and the refusal
   inside one). Not tried in the real app window, including its color picker.
+- **Projects and PNG, SVG and HTML export:** exercised in the browser harness
+  with the real backend. In the packaged app, a temporary self-test created a
+  project with a Git repository and exported it in all four formats. The new
+  toolbar items, menu items and folder and save dialogs have not been tried by
+  hand in the real app. Project creation without Git installed, and on Windows,
+  is untested.
 - **Not yet checked by hand in the real app:** native file and message dialogs,
   the macOS menu and shortcuts, the close and quit prompt, drag and drop, saving
   and PDF export through the UI, package download, and installing from the
@@ -268,6 +319,7 @@ Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 - The formatting commands, apart from text color, do not check whether the cursor is in math or code.
 - The whole document is re-highlighted on each change, which may be slow for very
   large files.
+- HTML export is only as complete as Typst's own, which is experimental.
 - No file association: double-clicking a `.typ` file does not open it here.
 
 ## Possible later work
@@ -279,10 +331,10 @@ Features TypstEdit has that this version leaves out:
   pickers and editors (layout, external data, foundation items and more).
 - **Projects:** file sidebar, tabs and multiple windows, a chosen project root
   and main file, find in project, outline, recent files and welcome screen,
-  templates, notebooks, backups.
+  a choice of project templates, notebooks, backups.
 - **Git:** the source control panel.
-- **Import and export:** PDF and LyX import; PNG, SVG, Markdown and "Standard
-  Typst" export.
+- **Import and export:** PDF and LyX import; Markdown and "Standard Typst"
+  export; choosing which pages to export.
 - **Calculator:** calculator mode and calculations and plots inside documents.
 - **AI:** autocomplete, prompt and rewrite, the chat panel, skills, MCP,
   semantic search, the MCP server and CLI.
@@ -299,9 +351,11 @@ and code signing.
 ```
 .github/workflows/   CI: tests and installers for each platform
 src/                 frontend: main.ts (app), editor.ts, preview.ts, assist.ts
-                     (autocomplete), insert.ts, forms.ts, dialog.ts, format.ts
+                     (autocomplete), insert.ts, forms.ts, dialog.ts, format.ts,
+                     export.ts, project.ts
 src-tauri/src/       engine.rs (Typst), ide.rs, constructs.rs (visual editor model),
-                     markdown.rs, bibliography.rs, files.rs, lib.rs, menu.rs
+                     markdown.rs, bibliography.rs, export.rs, project.rs,
+                     files.rs, lib.rs, menu.rs
 samples/             a small multi-file example document
 app-icon.svg         icon source; regenerate with `npx tauri icon app-icon.svg`
 ```

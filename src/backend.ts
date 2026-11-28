@@ -23,6 +23,17 @@ export interface CompileOutput {
   diagnostics: Diagnostic[];
 }
 
+export type ExportFormat =
+  | { kind: "pdf" }
+  | { kind: "png"; ppi: number }
+  | { kind: "svg" }
+  | { kind: "html" };
+
+export type ExportOutcome =
+  | { status: "done"; files: string[]; warnings: Diagnostic[] }
+  | { status: "exists"; files: string[] }
+  | { status: "failed"; diagnostics: Diagnostic[] };
+
 export interface Completions {
   from: number;
   items: {
@@ -140,8 +151,15 @@ export const backend = {
     invoke<string>("document_relative_path", { document, target }),
   compile: (path: string | null, text: string, known: string[]) =>
     invoke<CompileOutput>("compile", { path, text, known }),
-  exportPdf: (path: string | null, text: string, target: string) =>
-    invoke<Diagnostic[]>("export_pdf", { path, text, target }),
+  exportDocument: (
+    path: string | null,
+    text: string,
+    target: string,
+    format: ExportFormat,
+    overwrite: boolean,
+  ) => invoke<ExportOutcome>("export_document", { path, text, target, format, overwrite }),
+  createProject: (parent: string, name: string) =>
+    invoke<{ main: string; warning: string | null }>("create_project", { parent, name }),
   highlight: (text: string) => invoke<number[]>("highlight", { text }),
   highlightClasses: () => invoke<string[]>("highlight_classes"),
   readFile: (path: string) => invoke<string>("read_file", { path }),

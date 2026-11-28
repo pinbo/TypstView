@@ -8,8 +8,10 @@ import { typstAssist } from "./assist";
 import { backend, Diagnostic } from "./backend";
 import { isDialogOpen } from "./dialog";
 import { Editor } from "./editor";
+import { exportAs, type ExportKind } from "./export";
 import { insertCommands, SNIPPETS } from "./insert";
 import { Preview } from "./preview";
+import { newProjectDialog } from "./project";
 import { coalesce } from "./schedule";
 import { WELCOME } from "./welcome";
 
@@ -354,25 +356,23 @@ async function writeTo(path: string): Promise<boolean> {
   return true;
 }
 
-async function exportPdf() {
-  const stem = current.path ? current.path.replace(/\.[^.\\/]*$/, "") : "untitled";
-  const target = await save({
-    filters: [{ name: "PDF", extensions: ["pdf"] }],
-    defaultPath: `${stem}.pdf`,
+function exportDocument(kind: ExportKind) {
+  return exportAs(kind, {
+    documentPath: () => current.path,
+    documentText: () => editor.text,
+    notify,
   });
-  if (!target) return;
-  notify("Exporting PDF…");
-  try {
-    const failures = await backend.exportPdf(current.path, editor.text, target);
-    if (failures.length) {
-      await showError("PDF export failed", failures.map((d) => d.message).join("\n"));
-      notify("PDF not exported", true);
-    } else {
-      notify(`Exported ${baseName(target)}`);
-    }
-  } catch (error) {
-    await showError("PDF export failed", error);
-  }
+}
+
+async function newProject() {
+  if (!(await confirmLeave())) return;
+  // Suggest the folder used last time.
+  const created = await newProjectDialog(settings.get("projectFolder") ?? "", (folder) =>
+    settings.set("projectFolder", folder),
+  );
+  if (!created) return;
+  await openPath(created.main);
+  if (created.warning) await showError("Git was not set up", created.warning);
 }
 
 // ---------------------------------------------------------------- Layout
@@ -431,10 +431,14 @@ async function exclusive(task: () => Promise<unknown>) {
 const actions: Record<string, () => void> = {
   ...insert.actions,
   new: () => void exclusive(newDocument),
+  "new-project": () => void exclusive(newProject),
   open: () => void exclusive(() => openDocument()),
   save: () => void exclusive(saveDocument),
   "save-as": () => void exclusive(saveDocumentAs),
-  export: () => void exclusive(exportPdf),
+  export: () => void exclusive(() => exportDocument("pdf")),
+  "export-png": () => void exclusive(() => exportDocument("png")),
+  "export-svg": () => void exclusive(() => exportDocument("svg")),
+  "export-html": () => void exclusive(() => exportDocument("html")),
   close: () => void appWindow.close(),
   wrap: () => setWrap(!wrap),
   "view-editor": () => setView("editor"),
@@ -474,6 +478,7 @@ function shortcutFor(event: KeyboardEvent): string | null {
   if (!event.ctrlKey || event.metaKey) return null;
   const key = event.key.toLowerCase();
   if (event.shiftKey && key === "s") return "save-as";
+  if (event.shiftKey && key === "n") return "new-project";
   const plain: Record<string, string> = {
     n: "new",
     o: "open",
