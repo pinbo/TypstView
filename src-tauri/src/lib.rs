@@ -3,6 +3,7 @@ pub mod constructs;
 pub mod engine;
 pub mod export;
 mod files;
+mod front_matter;
 mod html_rules;
 mod html_tags;
 pub mod ide;

@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crate::front_matter;
 use crate::markdown::{self, Dialect, Equation};
 use crate::to_markdown::{self, Markdown};
 use serde::Serialize;
@@ -96,6 +97,8 @@ pub struct Engine {
     /// Whether the math package can typeset each equation tried by itself, or
     /// why not.
     equations: HashMap<Tried, Result<(), String>>,
+    /// The same for each set rule from a Markdown file's front matter.
+    settings: HashMap<String, Result<(), String>>,
     /// When the math package could not be loaded, and why.
     math_failed: Option<(Instant, String)>,
 }
@@ -217,6 +220,7 @@ impl Engine {
             time: Time::system(),
             last: None,
             equations: HashMap::new(),
+            settings: HashMap::new(),
             math_failed: None,
         }
     }
@@ -320,12 +324,69 @@ impl Engine {
         (document, diagnostics)
     }
 
-    /// Typeset every equation if possible. If not, show the ones at fault as
-    /// written and say so, so that one equation cannot take away the preview.
+    /// A Markdown file with the settings its front matter asks for.
     fn compile_markdown(
         &mut self,
         path: Option<&Path>,
         text: &str,
+    ) -> (Option<PagedDocument>, Vec<Diagnostic>) {
+        let (settings, mut problems) = self.usable_settings(path, text);
+        let (document, mut diagnostics) = self.compile_converted(path, text, &settings);
+        diagnostics.append(&mut problems);
+        (document, diagnostics)
+    }
+
+    /// The file's set rules that work, and a warning for each that does not, so
+    /// that one mistake cannot take away the preview.
+    fn usable_settings(&mut self, path: Option<&Path>, text: &str) -> (String, Vec<Diagnostic>) {
+        let found = front_matter::read(text);
+        let mut rules = String::new();
+        let mut problems = found.problems;
+        for setting in found.settings {
+            let outcome = match self.settings.get(&setting.rule) {
+                Some(known) => known.clone(),
+                None => {
+                    // Content makes Typst lay the page out.
+                    self.set_markdown(path, format!("{}\nx\n", setting.rule));
+                    let outcome = match self.run::<PagedDocument>() {
+                        (Some(_), _) => Ok(()),
+                        (None, diagnostics) => Err(diagnostics
+                            .first()
+                            .map(|d| d.message.clone())
+                            .unwrap_or_default()),
+                    };
+                    if self.settings.len() >= 500 {
+                        self.settings.clear();
+                    }
+                    self.settings.insert(setting.rule.clone(), outcome.clone());
+                    outcome
+                }
+            };
+            match outcome {
+                Ok(()) => {
+                    rules.push_str(&setting.rule);
+                    rules.push('\n');
+                }
+                Err(why) => problems.push(format!("`{}` ignored: {why}", setting.name)),
+            }
+        }
+        if !rules.is_empty() {
+            rules.push('\n');
+        }
+        let warnings = problems
+            .into_iter()
+            .map(|p| Diagnostic::warning(format!("Front matter: {p}")))
+            .collect();
+        (rules, warnings)
+    }
+
+    /// Typeset every equation if possible. If not, show the ones at fault as
+    /// written and say so, so that one equation cannot take away the preview.
+    fn compile_converted(
+        &mut self,
+        path: Option<&Path>,
+        text: &str,
+        settings: &str,
     ) -> (Option<PagedDocument>, Vec<Diagnostic>) {
         let failed = self
             .math_failed
@@ -333,10 +394,10 @@ impl Engine {
             .filter(|(when, _)| when.elapsed() < MATH_RETRY)
             .map(|(_, why)| why.clone());
         if let Some(why) = failed {
-            return self.compile_without_package(path, text, &why);
+            return self.compile_without_package(path, text, settings, &why);
         }
         // First hope for the best: each equation in its likeliest syntax.
-        let document = markdown::to_document(text, &|e| e.choices.first().copied());
+        let document = markdown::to_document(text, settings, &|e| e.choices.first().copied());
         self.set_markdown(path, document.source);
         let result = self.run::<PagedDocument>();
         if result.0.is_some() || document.typeset.is_empty() {
@@ -348,7 +409,7 @@ impl Engine {
             let probe = ("x".to_string(), false, Dialect::Latex);
             if let Err(why) = self.try_equation(path, &probe) {
                 self.math_failed = Some((Instant::now(), why.clone()));
-                return self.compile_without_package(path, text, &why);
+                return self.compile_without_package(path, text, settings, &why);
             }
         }
         // Try each equation by itself, in each syntax it may be in.
@@ -380,7 +441,8 @@ impl Engine {
             }
             chosen.insert(equation, works);
         }
-        let document = markdown::to_document(text, &|e| chosen.get(e).copied().flatten());
+        let document =
+            markdown::to_document(text, settings, &|e| chosen.get(e).copied().flatten());
         self.set_markdown(path, document.source);
         let (document, mut diagnostics) = self.run();
         for (equation, why) in &bad {
@@ -401,13 +463,14 @@ impl Engine {
         &mut self,
         path: Option<&Path>,
         text: &str,
+        settings: &str,
         why: &str,
     ) -> (Option<PagedDocument>, Vec<Diagnostic>) {
         let usable = |equation: &Equation, engine: &mut Self| {
             equation.choices.contains(&Dialect::Typst)
                 && engine.equation_outcome(path, equation, Dialect::Typst).is_ok()
         };
-        let all = markdown::to_document(text, &|e| e.choices.first().copied()).typeset;
+        let all = markdown::to_document(text, settings, &|e| e.choices.first().copied()).typeset;
         let mut typst = HashSet::new();
         let mut missing = false;
         for (equation, _) in all {
@@ -417,7 +480,7 @@ impl Engine {
                 missing |= equation.choices.contains(&Dialect::Latex);
             }
         }
-        let document = markdown::to_document(text, &|e| {
+        let document = markdown::to_document(text, settings, &|e| {
             typst.contains(e).then_some(Dialect::Typst)
         });
         self.set_markdown(path, document.source);

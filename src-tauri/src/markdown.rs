@@ -384,9 +384,14 @@ pub struct Document {
     pub typeset: Vec<(Equation, Dialect)>,
 }
 
-/// A whole Markdown file as a Typst document. `pick` chooses the syntax to
+/// A whole Markdown file as a Typst document. `settings` are set rules for it,
+/// which come after the ones for the usual page. `pick` chooses the syntax to
 /// typeset each equation in; those it gives none are shown as written.
-pub fn to_document(markdown: &str, pick: &dyn Fn(&Equation) -> Option<Dialect>) -> Document {
+pub fn to_document(
+    markdown: &str,
+    settings: &str,
+    pick: &dyn Fn(&Equation) -> Option<Dialect>,
+) -> Document {
     let mut math = Math {
         pick,
         forced: None,
@@ -399,7 +404,7 @@ pub fn to_document(markdown: &str, pick: &dyn Fn(&Equation) -> Option<Dialect>) 
         String::new()
     };
     Document {
-        source: format!("{import}{PAGE}{body}\n"),
+        source: format!("{import}{PAGE}{settings}{body}\n"),
         typeset: math.typeset,
     }
 }
@@ -1066,13 +1071,13 @@ mod tests {
         let pick = |e: &Equation| e.choices.first().copied();
         for (setting, expected) in [("typst", Typst), ("\"latex\"", Latex)] {
             let source = format!("---\nmath: {setting}\n---\n\n$x$ and $alpha$ and $a_{{1}}$");
-            let document = to_document(&source, &pick);
+            let document = to_document(&source, "", &pick);
             assert_eq!(document.typeset.len(), 3);
             assert!(document.typeset.iter().all(|(_, d)| *d == expected), "{setting}");
         }
         // Only LaTeX needs the package.
-        assert!(!to_document("$alpha$", &pick).source.contains("mitex:"));
-        assert!(to_document(r"$\alpha$", &pick).source.contains("mitex:"));
+        assert!(!to_document("$alpha$", "", &pick).source.contains("mitex:"));
+        assert!(to_document(r"$\alpha$", "", &pick).source.contains("mitex:"));
         // Pasting keeps math as written.
         assert_eq!(to_typst("$alpha$"), "#raw(\"$alpha$\")");
     }

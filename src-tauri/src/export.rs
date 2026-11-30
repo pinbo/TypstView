@@ -340,6 +340,35 @@ mod tests {
     }
 
     #[test]
+    fn applies_front_matter_settings_to_markdown_files() {
+        let mut engine = engine();
+        let path = Path::new("/nowhere/notes.md");
+        let size = |engine: &mut crate::engine::Engine, source: &str| {
+            let document = engine.paged(Some(path), source.into()).unwrap();
+            let size = document.pages()[0].frame.size();
+            (size.x.to_pt().round(), size.y.to_pt().round())
+        };
+        assert_eq!(size(&mut engine, "plain"), (612.0, 792.0));
+        let a5 = "---\npage:\n  paper: a5\ntext:\n  size: 20pt\npar:\n  justify: true\n---\nx";
+        assert_eq!(size(&mut engine, a5), (420.0, 595.0));
+        let output = engine.compile(Some(path), a5.into(), &[]);
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+
+        // Each mistake is named; the other settings and the text still show.
+        let wrong = "---\npage:\n  paper: a5\n  papr: a4\n  margin: wide\ntext:\n  size: huge\n---\nx";
+        for _ in 0..2 {
+            let output = engine.compile(Some(path), wrong.into(), &[]);
+            assert!(output.pages.is_some(), "{:?}", output.diagnostics);
+            let warnings: Vec<&str> = output.diagnostics.iter().map(|d| &*d.message).collect();
+            assert_eq!(warnings.len(), 3, "{warnings:?}");
+            for (warning, name) in warnings.iter().zip(["page.papr", "page.margin", "text.size"]) {
+                assert!(warning.starts_with(&format!("Front matter: `{name}` ignored")), "{warning}");
+            }
+        }
+        assert_eq!(size(&mut engine, wrong), (420.0, 595.0));
+    }
+
+    #[test]
     fn code_in_equations_cannot_reach_files_or_packages() {
         let dir = std::env::temp_dir().join(format!("typstview-math-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

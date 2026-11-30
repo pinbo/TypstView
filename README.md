@@ -77,11 +77,56 @@ a new tab under such a name.
   - **HTML:** `<sub>`, `<sup>`, `<mark>`, `<br>` and `<img>` work (see below).
     Other inline tags, such as `<u>`, are ignored and their text kept, so some
     of what TypstView's own Markdown export writes has no effect.
-  - Front matter and HTML comments are hidden.
+  - Front matter and HTML comments are hidden. Front matter can hold
+    [page, text and paragraph settings](#page-text-and-paragraph-settings).
   - Local images are shown. Web images become links.
   - Links to headings in the same file are plain text.
   - Errors, such as a missing image, are listed without a line number and
     cannot be clicked.
+
+### Page, text and paragraph settings
+
+Front matter at the very top of a file can set Typst's
+[page](https://typst.app/docs/reference/layout/page/),
+[text](https://typst.app/docs/reference/text/text/) and
+[par](https://typst.app/docs/reference/model/par/) settings for its preview and
+export:
+
+```markdown
+---
+page:
+  paper: a4
+  margin: 2cm          # or indented x: and y:
+  numbering: "1"
+text:
+  font: New Computer Modern
+  size: 11pt
+  fill: "#333333"
+par:
+  justify: true
+  leading: 0.8em
+---
+```
+
+- Each name is a parameter in Typst's documentation. Settings you leave out keep
+  the defaults above (US Letter, 1in margins).
+- A value is written as in Typst: `11pt`, `true`, `center`, `navy`,
+  `rgb("#333")`, `(x: 2cm, y: 1in)`. Other words are taken as text, so quotes are
+  not needed around `a4` or a font's name. Several fonts are `[A, B]`.
+- This is YAML: indent with spaces, and put quotes around a color that starts with
+  `#`, which otherwise begins a comment. Typst's own form also works:
+  `text: (size: 11pt, lang: "fr")`.
+- A setting Typst does not accept is skipped, with a warning that names it. A
+  font Typst cannot find is also warned about. If the front matter is not valid
+  YAML, none of the settings apply.
+- Only plain values are accepted: numbers, lengths, text, lists, sums, and the
+  color functions `rgb`, `luma`, `cmyk`, `oklab` and `oklch`. Anything else is
+  treated as text, so front matter **cannot run code**. Content such as headers
+  cannot be written here.
+- HTML images wider than a line are reduced to fit the default page, so with
+  narrower lines a wide `<img>` may still stick out.
+- *Paste Markdown as Typst* leaves these settings out. Other Markdown viewers
+  ignore them.
 
 ### Superscript and subscript
 
@@ -427,7 +472,7 @@ hand on each platform.
 
 Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 
-- **Automated:** 54 Rust tests (the math tests download mitex the first time)
+- **Automated:** 58 Rust tests (the math tests download mitex the first time)
   cover compiling and PDF output, PNG, SVG, HTML and
   Markdown export (including math as LaTeX), page file naming, project creation (including `git init`), error positions,
   highlighting, file writing, autocomplete, hover and symbols, reading and
@@ -552,7 +597,7 @@ src/                 frontend: main.ts (app), documents.ts (tabs and session),
                      (autocomplete), insert.ts, forms.ts, dialog.ts, format.ts,
                      export.ts, project.ts
 src-tauri/src/       engine.rs (Typst), ide.rs, constructs.rs (visual editor model),
-                     markdown.rs (reading Markdown), to_markdown.rs, latex.rs and
+                     markdown.rs, front_matter.rs and html_tags.rs (reading Markdown), to_markdown.rs, latex.rs and
                      html_rules.rs (export), bibliography.rs, export.rs, project.rs,
                      files.rs, lib.rs, menu.rs
 samples/             a small multi-file example document
