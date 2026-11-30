@@ -4,6 +4,7 @@ pub mod engine;
 pub mod export;
 mod files;
 mod html_rules;
+mod html_tags;
 pub mod ide;
 mod latex;
 pub mod markdown;

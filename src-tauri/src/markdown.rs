@@ -4,14 +4,17 @@
 //! When previewing or exporting a file, math in Typst syntax is typeset by
 //! Typst and LaTeX math by the mitex package. When pasting, math comes through
 //! as literal text, set as code, since its syntax is anyone's guess and a Typst
-//! document should not come to depend on a package. Other things without a Typst counterpart are kept as text or as a raw
-//! block. Inline HTML tags are dropped, keeping the text between them.
+//! document should not come to depend on a package. Of HTML, the tags `sub`,
+//! `sup`, `mark`, `img` and `br` are converted. Other things without a Typst counterpart are kept as text or as a raw
+//! block. Other inline HTML tags
+//! are dropped, keeping the text between them.
 
 use std::collections::HashMap;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::constructs::{string_literal, write_raw};
+use crate::html_tags::{self, Piece};
 
 /// Escape text so Typst shows it literally. `line_start` says whether it
 /// begins a line, where a few more characters have a meaning.
@@ -49,6 +52,9 @@ struct Frame {
     out: String,
     /// What to do with the next text, after something that could merge with it.
     after: After,
+    /// HTML tags waiting to be closed: the Typst function each stands for, and
+    /// where in `out` its contents begin.
+    opened: Vec<(&'static str, usize)>,
 }
 
 #[derive(Default)]
@@ -98,8 +104,166 @@ impl Frame {
         self.after = After::Call;
     }
 
+    /// End whatever was last written, so that nothing after it joins it.
+    fn seal(&mut self) {
+        // As if a letter followed, which rewrites a delimiter that needs it.
+        let delimiter = matches!(self.after, After::Delimiter { .. });
+        let call = matches!(self.after, After::Call);
+        if delimiter {
+            self.join("a");
+        }
+        self.after = After::Nothing;
+        if delimiter && self.out.ends_with(']') || call {
+            self.out.push(';');
+        }
+    }
+
+    fn open_tag(&mut self, function: &'static str) {
+        self.seal();
+        self.opened.push((function, self.out.len()));
+    }
+
+    /// Wrap what has been written since the matching tag. A closing tag with no
+    /// opening one is dropped, as is an opening tag never closed.
+    fn close_tag(&mut self, function: &str) {
+        let Some(index) = self.opened.iter().rposition(|(f, _)| *f == function) else {
+            return;
+        };
+        let (function, start) = self.opened[index];
+        self.opened.truncate(index);
+        // The bracket that follows ends whatever was last written.
+        self.after = After::Nothing;
+        if self.out.is_char_boundary(start) {
+            let inner = self.out.split_off(start);
+            self.call(&format!("#{function}[{inner}]"));
+        }
+    }
+
+    /// An HTML tag within a line.
+    fn tag(&mut self, tag: &html_tags::Tag) {
+        let function = match tag.name.as_str() {
+            "br" => return self.inline(" \\\n"),
+            "img" if !tag.closing => return self.image_tag(tag),
+            "sub" => "sub",
+            "sup" => "super",
+            "mark" => "highlight",
+            _ => return,
+        };
+        if tag.closing {
+            self.close_tag(function);
+        } else {
+            self.open_tag(function);
+        }
+    }
+
+    fn image_tag(&mut self, tag: &html_tags::Tag) {
+        let attribute = |name: &str| tag.attributes.get(name).map(String::as_str);
+        let Some(source) = attribute("src").filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let alt = attribute("alt").unwrap_or_default();
+        if is_remote(source) {
+            let shown = if alt.is_empty() { source } else { alt };
+            let label = escape(shown, false);
+            return self.call(&format!("#link({})[{label}]", string_literal(source)));
+        }
+        let mut arguments = string_literal(&percent_decode(source));
+        if !alt.is_empty() {
+            arguments.push_str(&format!(", alt: {}", string_literal(alt)));
+        }
+        let mut width = attribute("width").and_then(image_length);
+        // A height in percent has nothing to be a part of.
+        let mut height = match attribute("height").and_then(image_length) {
+            Some(Length::Points(points)) => Some(points),
+            _ => None,
+        };
+        // A page, unlike a window, cannot be scrolled: keep within the line,
+        // in proportion.
+        match width {
+            Some(Length::Points(points)) if points > TEXT_WIDTH => {
+                height = height.map(|h| h * TEXT_WIDTH / points);
+                width = Some(Length::Points(TEXT_WIDTH));
+            }
+            Some(Length::Percent(percent)) if percent > 100.0 => {
+                width = Some(Length::Percent(100.0));
+            }
+            _ => {}
+        }
+        // A box keeps the picture in its line, as in a browser. A percentage
+        // is of the line, so it belongs to the box, which the picture fills.
+        let mut outer = String::new();
+        match width {
+            Some(Length::Percent(percent)) => {
+                outer = format!("width: {percent}%, ");
+                arguments.push_str(", width: 100%");
+            }
+            Some(Length::Points(points)) => arguments.push_str(&format!(", width: {points}pt")),
+            None => {}
+        }
+        if let Some(height) = height {
+            arguments.push_str(&format!(", height: {height}pt"));
+        }
+        // As in a browser, both sizes together stretch the picture.
+        if width.is_some() && height.is_some() {
+            arguments.push_str(", fit: \"stretch\"");
+        }
+        self.call(&format!("#box({outer}image({arguments}))"));
+    }
+
+    /// A block of HTML made only of tags the converter understands, and the
+    /// paragraphs around them. `false` if it holds anything else.
+    fn html_block(&mut self, source: &str) -> bool {
+        const KNOWN: [&str; 8] = ["br", "center", "div", "img", "mark", "p", "sub", "sup"];
+        let Some(pieces) = html_tags::pieces(source) else {
+            return false;
+        };
+        let known = |piece: &Piece| match piece {
+            Piece::Tag(tag) => KNOWN.contains(&tag.name.as_str()),
+            Piece::Text(_) => true,
+        };
+        if !pieces.iter().all(known) {
+            return false;
+        }
+        let mut content = Frame::default();
+        for piece in &pieces {
+            match piece {
+                Piece::Tag(tag) => content.tag(tag),
+                Piece::Text(text) => {
+                    // White space in HTML is only a space.
+                    let mut words = text
+                        .split(|c: char| c.is_ascii_whitespace())
+                        .filter(|w| !w.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let space = |c: char| c.is_ascii_whitespace();
+                    if words.is_empty() {
+                        if !content.out.is_empty() && !content.out.ends_with([' ', '\n']) {
+                            content.inline(" ");
+                        }
+                        continue;
+                    }
+                    if text.starts_with(space) && !content.out.is_empty() {
+                        words.insert(0, ' ');
+                    }
+                    if text.ends_with(space) {
+                        words.push(' ');
+                    }
+                    content.join(&words);
+                    let escaped = escape(&words, content.at_line_start());
+                    content.out.push_str(&escaped);
+                }
+            }
+        }
+        let text = content.out.trim();
+        if !text.is_empty() {
+            self.block(text);
+        }
+        true
+    }
+
     fn block(&mut self, piece: &str) {
         self.after = After::Nothing;
+        self.opened.clear();
         if !self.out.is_empty() {
             let trimmed = self.out.trim_end().len();
             self.out.truncate(trimmed);
@@ -326,6 +490,39 @@ impl Footnotes {
     }
 }
 
+/// The width of a line on `PAGE`, in points.
+const TEXT_WIDTH: f64 = 468.0;
+
+#[derive(Debug, Clone, Copy)]
+enum Length {
+    Points(f64),
+    Percent(f64),
+}
+
+/// An image's `width` or `height`: CSS pixels, or a percentage.
+fn image_length(value: &str) -> Option<Length> {
+    let value = value.trim();
+    let (number, percent) = match value.strip_suffix('%') {
+        Some(number) => (number, true),
+        None => (value.strip_suffix("px").unwrap_or(value), false),
+    };
+    let number: f64 = number.trim().parse().ok()?;
+    if !(number.is_finite() && number > 0.0 && number < 100_000.0) {
+        return None;
+    }
+    Some(if percent {
+        Length::Percent(number)
+    } else {
+        // There are 96 CSS pixels to an inch, and 72 points.
+        Length::Points(number * 0.75)
+    })
+}
+
+/// Typst cannot load these.
+fn is_remote(url: &str) -> bool {
+    url.contains("://") || url.starts_with("data:") || url.starts_with("//")
+}
+
 /// Undo `%20` and the like, which Markdown paths use and file names do not.
 fn percent_decode(url: &str) -> String {
     let bytes = url.as_bytes();
@@ -454,7 +651,8 @@ fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
                     TagEnd::HtmlBlock => {
                         let source = std::mem::take(&mut html);
                         let source = source.trim();
-                        if !(source.starts_with("<!--") && source.ends_with("-->")) {
+                        // Comments alone leave nothing behind.
+                        if !top.html_block(source) {
                             top.block(&write_raw("html", source, true));
                         }
                     }
@@ -471,7 +669,7 @@ fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
                     TagEnd::Image => {
                         let url = targets.pop().unwrap_or_default();
                         let text = alt.take().unwrap_or_default();
-                        if url.contains("://") || url.starts_with("data:") {
+                        if is_remote(&url) {
                             // Typst cannot load remote images.
                             let label = if inner.is_empty() {
                                 escape(&url, false)
@@ -587,9 +785,12 @@ fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
             Event::Rule => top.block("#line(length: 100%)"),
             Event::Html(source) => html.push_str(&source),
             Event::InlineHtml(source) => {
-                // Inline tags are dropped; the text between them stays.
-                if source.starts_with("<br") {
-                    top.inline(" \\\n");
+                // Comments and tags without a counterpart are dropped; the
+                // text between tags stays.
+                for piece in html_tags::pieces(&source).unwrap_or_default() {
+                    if let Piece::Tag(tag) = piece {
+                        top.tag(&tag);
+                    }
                 }
             }
             Event::TaskListMarker(done) => top.inline(if done { "☒ " } else { "☐ " }),
@@ -719,6 +920,60 @@ mod tests {
         let without_image = typst.replace("#image(\"my pic.png\", alt: \"p\")", "");
         let result = engine().compile(None, without_image.clone(), &[]);
         assert!(result.diagnostics.is_empty(), "{:?}\n{without_image}", result.diagnostics);
+    }
+
+    #[test]
+    fn converts_sub_sup_mark_and_img() {
+        for (markdown, typst) in [
+            ("H<sub>2</sub>O", "H#sub[2]O"),
+            ("x<SUP>2</SUP>.", "x#super[2]."),
+            ("<mark>**all** of *it*</mark>(b)", "#highlight[*all* of _it_];(b)"),
+            ("a <mark>b<sub>c</sub></mark> d", "a #highlight[b#sub[c]] d"),
+            // What a call or delimiter is followed by must stay apart from it.
+            ("~~a~~<sub>(b)</sub>", "#strike[a];#sub[(b)]"),
+            ("~~a~~<sub>(b)", "#strike[a];(b)"),
+            ("**a**<sup>b</sup>", "#strong[a];#super[b]"),
+            ("<sub>x</sub>.y", "#sub[x];.y"),
+            // Unmatched and crossed tags leave their text.
+            ("a</sub> <sub>b", "a b"),
+            ("*<mark>a* b</mark>", "_a_ b"),
+            ("a <img src=\"my%20pic.png\"> b", "a #box(image(\"my pic.png\")) b"),
+            (
+                "<img src='a.png' alt='A \"b\"' width=\"200\" height='40px'>",
+                "#box(image(\"a.png\", alt: \"A \\\"b\\\"\", width: 150pt, height: 30pt, fit: \"stretch\"))",
+            ),
+            (
+                "<img src=a.png width=50%>",
+                "#box(width: 50%, image(\"a.png\", width: 100%))",
+            ),
+            (
+                "<img src=a.png width=1248 height=400>",
+                "#box(image(\"a.png\", width: 468pt, height: 150pt, fit: \"stretch\"))",
+            ),
+            ("<img src=a.png width=huge height=-1>", "#box(image(\"a.png\"))"),
+            (
+                "x <img src=\"https://a.example/b.png\" alt=\"logo\">",
+                "x #link(\"https://a.example/b.png\")[logo]",
+            ),
+            ("x <img alt=none>", "x "),
+            // On lines of their own, tags make a block of HTML.
+            (
+                "<p align=\"center\">\n  <img src=\"a.png\" width=\"40\">\n</p>",
+                "#box(image(\"a.png\", width: 30pt))",
+            ),
+            ("<mark>\n= not a heading &amp; #x\n</mark>", "#highlight[\\= not a heading & \\#x ]"),
+        ] {
+            assert_eq!(to_typst(markdown), typst.trim_end(), "{markdown:?}");
+        }
+        // Other blocks of HTML still show as written.
+        assert!(to_typst("<table>\n<tr><td><img src=a.png></td></tr>\n</table>").starts_with("```html"));
+
+        let everything = "H<sub>2</sub>O, x<sup>2</sup>, <mark>**m**</mark>(x) ~~s~~<sub>[y]</sub>.z\n\n\
+                          - <sub>one\n- two</sub>\n\n| <mark>a</mark> | b<sup>#</sup> |\n|---|---|\n\n\
+                          <sub>\n]] #panic(1) [[ // \"\n</sub>\n";
+        let typst = to_typst(everything);
+        let result = engine().compile(None, typst.clone(), &[]);
+        assert!(result.diagnostics.is_empty(), "{:?}\n{typst}", result.diagnostics);
     }
 
     #[test]

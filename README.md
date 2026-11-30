@@ -74,14 +74,28 @@ a new tab under such a name.
   paper with 1in margins and Typst's default font. It looks like a typeset
   document, not like a web page or GitHub:
   - **Math** between `$` or `$$` may be in Typst or LaTeX syntax (see below).
-  - Inline HTML tags are ignored and their text kept (`<br>` still breaks the
-    line), so `<u>` and `<sub>` have no effect. Blocks of HTML appear as code.
-    This includes some of what TypstView's own Markdown export writes.
+  - **HTML:** `<sub>`, `<sup>`, `<mark>`, `<br>` and `<img>` work (see below).
+    Other inline tags, such as `<u>`, are ignored and their text kept, so some
+    of what TypstView's own Markdown export writes has no effect.
   - Front matter and HTML comments are hidden.
   - Local images are shown. Web images become links.
   - Links to headings in the same file are plain text.
   - Errors, such as a missing image, are listed without a line number and
     cannot be clicked.
+
+### HTML
+
+- `<sub>`, `<sup>` and `<mark>` become subscript, superscript and highlight. Each
+  needs its closing tag within the same paragraph, heading or table cell, and may
+  not cross other formatting; otherwise only its text is shown.
+- `<img>` uses `src`, `alt`, `width` (pixels or `%`) and `height` (pixels). It
+  stays in its line. A width larger than the page is reduced to fit, and a height
+  in pixels in proportion. Web and `data:` images become links. Other attributes,
+  such as `style` and `align`, are ignored.
+- A block of HTML on its own lines is converted if its only tags are these and
+  `<p>`, `<div>` and `<center>`, whose alignment is ignored. Markdown inside such
+  a block may show as written. A block with any other tag, such as `<table>` or
+  `<a>`, appears as code.
 
 ### Math
 
@@ -222,8 +236,9 @@ tables, figures, footnotes and citations.)
   selection from Markdown* converts text already in the document. An ordinary
   paste is never changed. Footnotes become Typst footnotes when their text is
   included, LaTeX math appears as written (set as code), front matter and HTML
-  comments are left out, inline HTML tags are dropped (their text stays), and
-  HTML blocks are kept as code blocks.
+  comments are left out, and `sub`, `sup`, `mark`, `img` and `br` tags are
+  converted as [in Markdown files](#html). Other inline HTML tags are dropped
+  (their text stays), and other HTML blocks are kept as code blocks.
 
 ## Visual editors
 
@@ -399,7 +414,7 @@ hand on each platform.
 
 Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 
-- **Automated:** 51 Rust tests (the math tests download mitex the first time)
+- **Automated:** 53 Rust tests (the math tests download mitex the first time)
   cover compiling and PDF output, PNG, SVG, HTML and
   Markdown export (including math as LaTeX), page file naming, project creation (including `git init`), error positions,
   highlighting, file writing, autocomplete, hover and symbols, reading and
