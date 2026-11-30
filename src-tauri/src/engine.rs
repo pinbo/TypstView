@@ -5,10 +5,12 @@
 //! bibliographies) is read from the folder that contains the document.
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-use crate::markdown;
+use crate::markdown::{self, Dialect, Equation};
 use crate::to_markdown::{self, Markdown};
 use serde::Serialize;
 use typst::diag::{FileError, FileResult, Severity, SourceDiagnostic};
@@ -37,12 +39,37 @@ struct Loader {
     main: FileId,
     text: String,
     packages: SystemPackages,
+    /// Set while compiling a Markdown file. Its equations may run code, which
+    /// must not bring in other packages or reach files besides local images.
+    restricted: bool,
+}
+
+/// What a Markdown file's compile may load besides itself.
+fn allowed_for_markdown(id: FileId) -> bool {
+    match id.root() {
+        VirtualRoot::Package(spec) => {
+            let (name, version) = markdown::MATH_PACKAGE;
+            spec.namespace == "preview"
+                && spec.name == name
+                && spec.version.to_string() == version
+        }
+        VirtualRoot::Project => {
+            let path = id.vpath().get_without_slash();
+            let extension = path.rsplit('.').next().unwrap_or_default();
+            ["png", "jpg", "jpeg", "gif", "svg", "webp", "pdf"]
+                .iter()
+                .any(|image| extension.eq_ignore_ascii_case(image))
+        }
+    }
 }
 
 impl FileLoader for Loader {
     fn load(&self, id: FileId) -> FileResult<Bytes> {
         if id == self.main {
             return Ok(Bytes::from_string(self.text.clone()));
+        }
+        if self.restricted && !allowed_for_markdown(id) {
+            return Err(FileError::AccessDenied);
         }
         match id.root() {
             VirtualRoot::Project => match &self.root {
@@ -66,7 +93,19 @@ pub struct Engine {
     /// The last successful compile of the open document. Autocomplete and
     /// hover use it to know about labels and the values of variables.
     last: Option<(Option<PathBuf>, PagedDocument)>,
+    /// Whether the math package can typeset each equation tried by itself, or
+    /// why not.
+    equations: HashMap<Tried, Result<(), String>>,
+    /// When the math package could not be loaded, and why.
+    math_failed: Option<(Instant, String)>,
 }
+
+/// An equation's text, whether it is on its own line, and a syntax.
+type Tried = (String, bool, Dialect);
+
+/// How long to go without the math package before trying to get it again, so
+/// that being offline does not slow every keystroke.
+const MATH_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl World for Engine {
     fn library(&self) -> &LazyHash<Library> {
@@ -167,6 +206,7 @@ impl Engine {
             main: file_id(UNTITLED),
             text: String::new(),
             packages,
+            restricted: false,
         };
 
         Self {
@@ -176,6 +216,8 @@ impl Engine {
             files: FileStore::new(loader),
             time: Time::system(),
             last: None,
+            equations: HashMap::new(),
+            math_failed: None,
         }
     }
 
@@ -192,6 +234,7 @@ impl Engine {
         loader.main = file_id(name.as_deref().unwrap_or(UNTITLED));
         loader.root = root;
         loader.text = text;
+        loader.restricted = false;
         // Re-read everything on next access so edits to included files show up.
         self.files.reset();
         self.time.reset();
@@ -267,8 +310,7 @@ impl Engine {
             self.set_document(path, text);
             return self.run();
         }
-        self.set_document(path, markdown::to_document(&text));
-        let (document, mut diagnostics) = self.run();
+        let (document, mut diagnostics) = self.compile_markdown(path, &text);
         // Positions would refer to the converted text, which nobody sees.
         for d in &mut diagnostics {
             if d.file.is_none() {
@@ -276,6 +318,175 @@ impl Engine {
             }
         }
         (document, diagnostics)
+    }
+
+    /// Typeset every equation if possible. If not, show the ones at fault as
+    /// written and say so, so that one equation cannot take away the preview.
+    fn compile_markdown(
+        &mut self,
+        path: Option<&Path>,
+        text: &str,
+    ) -> (Option<PagedDocument>, Vec<Diagnostic>) {
+        let failed = self
+            .math_failed
+            .as_ref()
+            .filter(|(when, _)| when.elapsed() < MATH_RETRY)
+            .map(|(_, why)| why.clone());
+        if let Some(why) = failed {
+            return self.compile_without_package(path, text, &why);
+        }
+        // First hope for the best: each equation in its likeliest syntax.
+        let document = markdown::to_document(text, &|e| e.choices.first().copied());
+        self.set_markdown(path, document.source);
+        let result = self.run::<PagedDocument>();
+        if result.0.is_some() || document.typeset.is_empty() {
+            return result;
+        }
+
+        // Something failed. Is it the math package, an equation, or neither?
+        if document.typeset.iter().any(|(_, d)| *d == Dialect::Latex) {
+            let probe = ("x".to_string(), false, Dialect::Latex);
+            if let Err(why) = self.try_equation(path, &probe) {
+                self.math_failed = Some((Instant::now(), why.clone()));
+                return self.compile_without_package(path, text, &why);
+            }
+        }
+        // Try each equation by itself, in each syntax it may be in.
+        let mut chosen = HashMap::new();
+        let mut bad: Vec<(Equation, String)> = Vec::new();
+        for (equation, _) in document.typeset {
+            if chosen.contains_key(&equation) {
+                continue;
+            }
+            let mut first_problem = None;
+            let mut works = None;
+            for &dialect in equation.choices {
+                match self.equation_outcome(path, &equation, dialect) {
+                    Ok(()) => {
+                        works = Some(dialect);
+                        break;
+                    }
+                    Err(why) => {
+                        let name = match dialect {
+                            Dialect::Latex => "LaTeX",
+                            Dialect::Typst => "Typst",
+                        };
+                        first_problem.get_or_insert(format!("as {name}: {why}"));
+                    }
+                }
+            }
+            if works.is_none() {
+                bad.push((equation.clone(), first_problem.unwrap_or_default()));
+            }
+            chosen.insert(equation, works);
+        }
+        let document = markdown::to_document(text, &|e| chosen.get(e).copied().flatten());
+        self.set_markdown(path, document.source);
+        let (document, mut diagnostics) = self.run();
+        for (equation, why) in &bad {
+            let latex = equation.text.trim();
+            let mut shown: String = latex.chars().take(60).collect();
+            if shown.len() < latex.len() {
+                shown.push('\u{2026}');
+            }
+            diagnostics.push(Diagnostic::warning(format!(
+                "Equation shown as written, because it could not be typeset: {shown} ({why})"
+            )));
+        }
+        (document, diagnostics)
+    }
+
+    /// With mitex out of reach, equations that may be Typst still show.
+    fn compile_without_package(
+        &mut self,
+        path: Option<&Path>,
+        text: &str,
+        why: &str,
+    ) -> (Option<PagedDocument>, Vec<Diagnostic>) {
+        let usable = |equation: &Equation, engine: &mut Self| {
+            equation.choices.contains(&Dialect::Typst)
+                && engine.equation_outcome(path, equation, Dialect::Typst).is_ok()
+        };
+        let all = markdown::to_document(text, &|e| e.choices.first().copied()).typeset;
+        let mut typst = HashSet::new();
+        let mut missing = false;
+        for (equation, _) in all {
+            if usable(&equation, self) {
+                typst.insert(equation);
+            } else {
+                missing |= equation.choices.contains(&Dialect::Latex);
+            }
+        }
+        let document = markdown::to_document(text, &|e| {
+            typst.contains(e).then_some(Dialect::Typst)
+        });
+        self.set_markdown(path, document.source);
+        let (document, mut diagnostics) = self.run();
+        if missing {
+            diagnostics.push(Diagnostic::warning(format!(
+                "LaTeX equations are shown as written, because the math package is not \
+                 available. It is downloaded the first time, which needs a connection. ({why})"
+            )));
+        }
+        (document, diagnostics)
+    }
+
+    /// Whether an equation can be typeset in a syntax, remembered.
+    fn equation_outcome(
+        &mut self,
+        path: Option<&Path>,
+        equation: &Equation,
+        dialect: Dialect,
+    ) -> Result<(), String> {
+        let key = (equation.text.clone(), equation.block, dialect);
+        if let Some(known) = self.equations.get(&key) {
+            return known.clone();
+        }
+        let outcome = self.try_equation(path, &key);
+        // Typing makes many unfinished equations; keep it bounded.
+        if self.equations.len() >= 2000 {
+            self.equations.clear();
+        }
+        self.equations.insert(key, outcome.clone());
+        outcome
+    }
+
+    fn try_equation(
+        &mut self,
+        path: Option<&Path>,
+        (text, block, dialect): &Tried,
+    ) -> Result<(), String> {
+        let import = match dialect {
+            Dialect::Latex => markdown::math_import(),
+            Dialect::Typst => String::new(),
+        };
+        let call = markdown::math_call(text, *block, *dialect);
+        self.set_markdown(path, format!("{import}{call}\n"));
+        match self.run::<PagedDocument>() {
+            (Some(_), _) => Ok(()),
+            (None, diagnostics) => Err(diagnostics
+                .first()
+                .map(|d| d.message.clone())
+                .unwrap_or_default()),
+        }
+    }
+
+    /// Like `set_document`, for what was converted from a Markdown file.
+    fn set_markdown(&mut self, path: Option<&Path>, source: String) {
+        self.set_document(path, source);
+        self.files.loader_mut().restricted = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_markdown_for_test(&mut self, path: Option<&Path>, source: String) {
+        self.set_markdown(path, source);
+    }
+
+    /// Whether compiling what was last set fails with an error saying `why`.
+    #[cfg(test)]
+    pub(crate) fn compile_current_fails(&mut self, why: &str) -> bool {
+        let (document, diagnostics) = self.run::<PagedDocument>();
+        document.is_none() && diagnostics.iter().any(|d| d.message.contains(why))
     }
 
     /// Compile to PDF bytes, or return the errors that prevented it.

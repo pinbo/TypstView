@@ -257,7 +257,7 @@ mod tests {
     fn previews_and_exports_markdown_files() {
         let mut engine = engine();
         let path = Path::new("/nowhere/notes.MD");
-        let source = "# Title\n\nText with a note.[^1] Math $x^2$.\n\n[^1]: The note.\n";
+        let source = "# Title\n\nText with a note.[^1]\n\n[^1]: The note.\n";
         let output = engine.compile(Some(path), source.into(), &[]);
         assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
         assert_eq!(output.pages.unwrap().len(), 1);
@@ -270,6 +270,115 @@ mod tests {
         assert!(engine.markdown(Some(path), source.into(), "f").is_err());
         // The same text under a Typst name is not converted.
         assert!(engine.compile(Some(Path::new("/nowhere/a.typ")), source.into(), &[]).pages.is_none());
+    }
+
+    /// These need the mitex package, downloaded the first time.
+    #[test]
+    fn typesets_latex_in_markdown_files() {
+        let mut engine = engine();
+        let path = Path::new("/nowhere/notes.md");
+        let source = "Inline $a_1 \\le \\frac{1}{2}$.\n\n$$\n\\begin{Vmatrix} a \\end{Vmatrix}\n$$\n";
+        let output = engine.compile(Some(path), source.into(), &[]);
+        if let Some(w) = output.diagnostics.iter().find(|d| d.message.contains("not available")) {
+            eprintln!("skipped: {}", w.message);
+            return;
+        }
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+
+        // A bad equation is named, and the rest of the file still shows.
+        let source = format!("{source}\nBad $\\notacommand{{x}}$ and good $y$.\n");
+        for _ in 0..2 {
+            let output = engine.compile(Some(path), source.clone(), &[]);
+            assert!(output.pages.is_some(), "{:?}", output.diagnostics);
+            let [warning] = &output.diagnostics[..] else {
+                panic!("{:?}", output.diagnostics)
+            };
+            assert!(warning.message.contains("\\notacommand{x}"), "{}", warning.message);
+        }
+
+        // Other errors are still errors.
+        let output = engine.compile(Some(path), "$x$\n\n![a](gone.png)".into(), &[]);
+        assert!(output.pages.is_none());
+        assert!(output.diagnostics[0].message.contains("gone.png"));
+    }
+
+    #[test]
+    fn typesets_typst_math_in_markdown_files() {
+        let mut engine = engine();
+        let path = Path::new("/nowhere/notes.md");
+        let compile = |engine: &mut crate::engine::Engine, source: &str| {
+            engine.compile(Some(path), source.into(), &[])
+        };
+        // Typst alone needs no package, and no connection.
+        for source in [
+            "$sum_(k=1)^n k = (n(n+1))/2$",
+            "$$\nmat(1, 2; 3, 4) quad cases(x \"if\" x > 0, 0) quad alpha -> oo\n$$",
+        ] {
+            let output = compile(&mut engine, source);
+            assert!(output.diagnostics.is_empty(), "{source}: {:?}", output.diagnostics);
+        }
+        // A mistake in what can only be Typst is reported, not read as LaTeX.
+        let output = compile(&mut engine, "$sum_(k=1)^n oops$ and $pi$");
+        assert!(output.pages.is_some(), "{:?}", output.diagnostics);
+        let [warning] = &output.diagnostics[..] else {
+            panic!("{:?}", output.diagnostics)
+        };
+        assert!(warning.message.contains("as Typst: unknown variable"), "{}", warning.message);
+        // What Typst rejects but could be LaTeX is typeset as LaTeX, and a
+        // stray dollar sign stays inside its equation.
+        let output = compile(&mut engine, "$E = mc^2$, $alpha$, $\\beta$\n\n$$\na $ b\n$$");
+        if output.diagnostics.iter().any(|d| d.message.contains("not available")) {
+            eprintln!("skipped: no math package");
+            return;
+        }
+        assert!(output.pages.is_some(), "{:?}", output.diagnostics);
+        assert!(
+            output.diagnostics.iter().all(|d| !d.message.contains("mc^2")),
+            "{:?}",
+            output.diagnostics
+        );
+    }
+
+    #[test]
+    fn code_in_equations_cannot_reach_files_or_packages() {
+        let dir = std::env::temp_dir().join(format!("typstview-math-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("secret.txt"), "TOPSECRET").unwrap();
+        let path = dir.join("a.md");
+        let mut engine = engine();
+        // `\iftypst` is never handed to the package.
+        let output = engine.compile(Some(&path), "$\\iftypst #panic(\"RAN\") \\fi$".into(), &[]);
+        assert!(output.pages.is_some(), "{:?}", output.diagnostics);
+        assert!(!output.diagnostics.iter().any(|d| d.message.contains("RAN")));
+        // Other commands do run their argument. It looks for files inside the
+        // math package, not beside the document...
+        let output = engine.compile(Some(&path), "$\\hspace{panic(read(\"secret.txt\"))}$".into(), &[]);
+        let text = format!("{:?}", output.diagnostics);
+        assert!(output.pages.is_some() && !text.contains("TOPSECRET"), "{text}");
+        // ...and it cannot bring in, or download, any other package.
+        let import = "$\\hspace{{import \"@preview/example:0.1.0\"; panic(\"IMPORTED\")}}$";
+        let output = engine.compile(Some(&path), import.into(), &[]);
+        let text = format!("{:?}", output.diagnostics);
+        assert!(output.pages.is_some(), "{text}");
+        assert!(text.contains("access denied") && !text.contains("panicked with"), "{text}");
+        // Typst math is code too, and looks for files beside the document.
+        for code in [
+            "$#read(\"secret.txt\") \"x\"$",
+            "$#panic(read(\"secret.txt\")) \"x\"$",
+            "$#{import \"@preview/example:0.1.0\"; panic(\"IMPORTED\")} \"x\"$",
+        ] {
+            let output = engine.compile(Some(&path), code.into(), &[]);
+            let text = format!("{:?}", output.diagnostics);
+            assert!(output.pages.is_some() && !text.contains("TOPSECRET"), "{text}");
+            assert!(text.contains("access denied"), "{code}: {text}");
+        }
+        // The limit itself: the same files are fine for a Typst document only.
+        engine.set_markdown_for_test(Some(&path), "#read(\"secret.txt\")".into());
+        assert!(engine.compile_current_fails("access denied"));
+        let typst = dir.join("a.typ");
+        let output = engine.compile(Some(&typst), "#read(\"secret.txt\")".into(), &[]);
+        assert!(output.pages.is_some(), "{:?}", output.diagnostics);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

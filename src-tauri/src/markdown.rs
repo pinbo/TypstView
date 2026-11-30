@@ -1,8 +1,10 @@
 //! Converting Markdown into Typst markup, for pasting and for previewing and
 //! exporting Markdown files.
 //!
-//! LaTeX math is not interpreted; it comes through as literal text, set as
-//! code. Other things without a Typst counterpart are kept as text or as a raw
+//! When previewing or exporting a file, math in Typst syntax is typeset by
+//! Typst and LaTeX math by the mitex package. When pasting, math comes through
+//! as literal text, set as code, since its syntax is anyone's guess and a Typst
+//! document should not come to depend on a package. Other things without a Typst counterpart are kept as text or as a raw
 //! block. Inline HTML tags are dropped, keeping the text between them.
 
 use std::collections::HashMap;
@@ -135,9 +137,144 @@ struct Table {
 /// exported on.
 const PAGE: &str = "#set page(paper: \"us-letter\", margin: 1in)\n\n";
 
-/// A whole Markdown file as a Typst document.
-pub fn to_document(markdown: &str) -> String {
-    format!("{PAGE}{}\n", to_typst(markdown))
+/// The package that typesets LaTeX math. It runs some of what it is given as
+/// Typst code, so `Engine` limits what a Markdown file's compile can reach.
+pub const MATH_PACKAGE: (&str, &str) = ("mitex", "0.2.7");
+
+/// An import of the package's inline and display math functions.
+pub fn math_import() -> String {
+    let (name, version) = MATH_PACKAGE;
+    format!("#import \"@preview/{name}:{version}\": mi, mitex\n")
+}
+
+/// The syntax an equation is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Dialect {
+    Latex,
+    Typst,
+}
+
+use Dialect::{Latex, Typst};
+
+/// The syntaxes an equation may be in, the likeliest first. Markdown does not
+/// say, so this goes by what only one of them would write.
+fn dialects(text: &str) -> &'static [Dialect] {
+    let chars: Vec<char> = text.chars().collect();
+    // `\frac`, `\,` or `\{`; and braces around a subscript or superscript.
+    let command = chars
+        .windows(2)
+        .any(|w| w[0] == '\\' && (w[1].is_ascii_alphabetic() || ",;:!{}\\".contains(w[1])));
+    if command || text.contains("_{") || text.contains("^{") {
+        return &[Latex];
+    }
+    // Groups in parentheses, and quoted text. Trying these as LaTeX would
+    // quietly typeset nonsense, so a mistake in them is better reported.
+    if text.contains("_(") || text.contains("^(") || text.contains('"') {
+        return &[Typst];
+    }
+    // Names such as `sum` or `alpha`, a fraction of a group, or an arrow. In
+    // LaTeX, `mc^2` has such a "name" too; Typst rejects it.
+    let word = chars
+        .windows(2)
+        .any(|w| w.iter().all(char::is_ascii_alphabetic));
+    if word || [")/", "/(", "<=", ">=", "!=", "->", "=>"].iter().any(|s| text.contains(s)) {
+        return &[Typst, Latex];
+    }
+    &[Latex, Typst]
+}
+
+/// The call that typesets one equation.
+pub fn math_call(text: &str, block: bool, dialect: Dialect) -> String {
+    match dialect {
+        // As a string, the equation cannot break out into the document.
+        Typst => format!(
+            "#math.equation(block: {block}, eval({}, mode: \"math\"))",
+            string_literal(text)
+        ),
+        Latex => {
+            let function = if block { "mitex" } else { "mi" };
+            // mitex 0.2.7 fails on this one environment, so spell it out.
+            let latex = text
+                .replace("\\begin{Vmatrix}", "\\left\\| \\begin{matrix}")
+                .replace("\\end{Vmatrix}", "\\end{matrix} \\right\\|");
+            format!("#{function}({})", string_literal(&latex))
+        }
+    }
+}
+
+/// An equation in a Markdown file.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Equation {
+    pub text: String,
+    /// On its own line.
+    pub block: bool,
+    /// The syntaxes to try it in, best first.
+    pub choices: &'static [Dialect],
+}
+
+pub struct Document {
+    pub source: String,
+    /// The equations to be typeset, each with the syntax it is typeset as.
+    pub typeset: Vec<(Equation, Dialect)>,
+}
+
+/// A whole Markdown file as a Typst document. `pick` chooses the syntax to
+/// typeset each equation in; those it gives none are shown as written.
+pub fn to_document(markdown: &str, pick: &dyn Fn(&Equation) -> Option<Dialect>) -> Document {
+    let mut math = Math {
+        pick,
+        forced: None,
+        typeset: Vec::new(),
+    };
+    let body = convert(markdown, Some(&mut math));
+    let import = if math.typeset.iter().any(|(_, d)| *d == Latex) {
+        math_import()
+    } else {
+        String::new()
+    };
+    Document {
+        source: format!("{import}{PAGE}{body}\n"),
+        typeset: math.typeset,
+    }
+}
+
+struct Math<'a> {
+    pick: &'a dyn Fn(&Equation) -> Option<Dialect>,
+    /// Set by a `math:` line in the front matter.
+    forced: Option<&'static [Dialect]>,
+    typeset: Vec<(Equation, Dialect)>,
+}
+
+impl Math<'_> {
+    fn read_front_matter(&mut self, text: &str) {
+        for line in text.lines() {
+            let Some(value) = line.strip_prefix("math:") else {
+                continue;
+            };
+            match value.trim().trim_matches(['"', '\'']) {
+                "typst" => self.forced = Some(&[Typst]),
+                "latex" => self.forced = Some(&[Latex]),
+                _ => {}
+            }
+        }
+    }
+
+    /// The call that typesets this equation, if it is to be typeset.
+    fn call(&mut self, text: &str, block: bool) -> Option<String> {
+        let equation = Equation {
+            text: text.to_string(),
+            block,
+            choices: self.forced.unwrap_or_else(|| dialects(text)),
+        };
+        let dialect = (self.pick)(&equation)?;
+        // `\iftypst` is mitex's way of writing Typst code in LaTeX.
+        if dialect == Latex && text.contains("iftypst") {
+            return None;
+        }
+        let call = math_call(text, block, dialect);
+        self.typeset.push((equation, dialect));
+        Some(call)
+    }
 }
 
 #[derive(Default)]
@@ -206,6 +343,11 @@ fn percent_decode(url: &str) -> String {
 }
 
 pub fn to_typst(markdown: &str) -> String {
+    convert(markdown, None)
+}
+
+/// Without `math`, equations are shown as written.
+fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -239,6 +381,9 @@ pub fn to_typst(markdown: &str) -> String {
             _ => {}
         }
         if metadata {
+            if let (Some(math), Event::Text(text)) = (math.as_mut(), &event) {
+                math.read_front_matter(text);
+            }
             continue;
         }
         let top = stack.last_mut().expect("the root frame stays");
@@ -449,12 +594,20 @@ pub fn to_typst(markdown: &str) -> String {
             }
             Event::TaskListMarker(done) => top.inline(if done { "☒ " } else { "☐ " }),
             Event::InlineMath(text) => {
-                top.call(&format!("#raw({})", string_literal(&format!("${text}$"))));
+                let typeset = math.as_mut().and_then(|m| m.call(&text, false));
+                top.call(&typeset.unwrap_or_else(|| {
+                    format!("#raw({})", string_literal(&format!("${text}$")))
+                }));
             }
-            Event::DisplayMath(text) => top.call(&format!(
-                "#raw(block: true, lang: \"latex\", {})",
-                string_literal(&format!("$${text}$$"))
-            )),
+            Event::DisplayMath(text) => {
+                let typeset = math.as_mut().and_then(|m| m.call(&text, true));
+                top.call(&typeset.unwrap_or_else(|| {
+                    format!(
+                        "#raw(block: true, lang: \"latex\", {})",
+                        string_literal(&format!("$${text}$$"))
+                    )
+                }));
+            }
             Event::FootnoteReference(name) => {
                 let marker = footnotes.marker(&name);
                 top.call(&marker);
@@ -512,6 +665,38 @@ mod tests {
         assert_eq!(to_typst("~~a~~(b)"), "#strike[a];(b)");
         assert_eq!(to_typst("~~a~~.then"), "#strike[a];.then");
         assert_eq!(to_typst("~~a~~. Then"), "#strike[a]. Then");
+    }
+
+    #[test]
+    fn tells_typst_math_from_latex() {
+        for latex in [r"\sum_{k=1}^n k", r"a \le b", r"x_{12}", r"e^{-x}", r"a\,b"] {
+            assert_eq!(dialects(latex), [Latex], "{latex}");
+        }
+        for typst in ["sum_(k=1)^n k = (n(n+1))/2", "x^(2n)", "v \"if\" x"] {
+            assert_eq!(dialects(typst), [Typst], "{typst}");
+        }
+        for likely_typst in ["alpha + beta", "mc^2", "(a)/2", "a <= b", "x -> 0"] {
+            assert_eq!(dialects(likely_typst), [Typst, Latex], "{likely_typst}");
+        }
+        for either in ["x", "a_1 + b^2", "f(x) = 2x", "n/2"] {
+            assert_eq!(dialects(either), [Latex, Typst], "{either}");
+        }
+    }
+
+    #[test]
+    fn front_matter_can_say_which_math_syntax() {
+        let pick = |e: &Equation| e.choices.first().copied();
+        for (setting, expected) in [("typst", Typst), ("\"latex\"", Latex)] {
+            let source = format!("---\nmath: {setting}\n---\n\n$x$ and $alpha$ and $a_{{1}}$");
+            let document = to_document(&source, &pick);
+            assert_eq!(document.typeset.len(), 3);
+            assert!(document.typeset.iter().all(|(_, d)| *d == expected), "{setting}");
+        }
+        // Only LaTeX needs the package.
+        assert!(!to_document("$alpha$", &pick).source.contains("mitex:"));
+        assert!(to_document(r"$\alpha$", &pick).source.contains("mitex:"));
+        // Pasting keeps math as written.
+        assert_eq!(to_typst("$alpha$"), "#raw(\"$alpha$\")");
     }
 
     #[test]

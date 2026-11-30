@@ -73,8 +73,7 @@ a new tab under such a name.
 - **Preview and PDF, PNG and SVG export** convert the file to Typst, on US Letter
   paper with 1in margins and Typst's default font. It looks like a typeset
   document, not like a web page or GitHub:
-  - **LaTeX math is not typeset.** `$x^2$` and `$$..$$` appear as written, set as
-    code.
+  - **Math** between `$` or `$$` may be in Typst or LaTeX syntax (see below).
   - Inline HTML tags are ignored and their text kept (`<br>` still breaks the
     line), so `<u>` and `<sub>` have no effect. Blocks of HTML appear as code.
     This includes some of what TypstView's own Markdown export writes.
@@ -83,6 +82,55 @@ a new tab under such a name.
   - Links to headings in the same file are plain text.
   - Errors, such as a missing image, are listed without a line number and
     cannot be clicked.
+
+### Math
+
+`$sum_(k=1)^n k$` and `$\sum_{k=1}^{n} k$` both work, and one file may use both.
+Markdown does not say which syntax an equation is in, so TypstView goes by how it
+is written:
+
+| The equation has | It is read as |
+|---|---|
+| A command such as `\frac` or `\,`, or `_{` or `^{` | LaTeX |
+| `_(`, `^(` or quoted text | Typst. A mistake is reported, not read as LaTeX |
+| A name such as `alpha` or `sum`, `)/`, or an arrow such as `->` or `<=` | Typst, or LaTeX if Typst rejects it (as with `mc^2`) |
+| None of these, such as `a_1 + b` | LaTeX, or Typst if that fails |
+
+This is a guess, and it can be wrong without any warning: a mistyped Typst name
+with none of the signs in the second row may be typeset as LaTeX letters. To
+settle it for a whole file, begin the file with front matter:
+
+```markdown
+---
+math: typst
+---
+```
+
+Use `math: latex` for the other. GitHub and most Markdown viewers do not
+understand Typst math.
+
+**LaTeX** is typeset by the
+[mitex](https://typst.app/universe/package/mitex) package:
+
+- TypstView uses mitex 0.2.7 (Apache-2.0). It is **not part of the app**: Typst
+  downloads it (about 112 kB) from Typst Universe the first time a Markdown file
+  with LaTeX math is shown, and keeps it in the Typst package cache. **That first time
+  needs a connection.** Without the package, LaTeX equations appear as written,
+  with a warning (Typst math still works), and the app tries again after a minute.
+- An equation mitex cannot typeset, such as one with an unknown or unfinished
+  command, appears as written, with a warning that names it. The rest of the file
+  still shows. mitex does not cover all of LaTeX, and it accepts some mistakes,
+  so check the result.
+- **Safety:** Typst math can contain code (`#..`), and mitex runs some of what it
+  is given as Typst code. LaTeX equations using `\iftypst` are never given to it,
+  but others, such as `\hspace{..}`, can still run code. So while a Markdown file
+  is compiled, the only things Typst can load are mitex itself and image files: no other package, including downloads, and no
+  other file. Hidden code could still change what the preview shows or make
+  compiling slow.
+- PDF, PNG and SVG export typeset math the same way, but do not repeat the
+  warnings: check the preview first.
+- *Paste Markdown as Typst* still keeps math as written, so Typst documents do not
+  come to depend on the package.
 
 ## Projects
 
@@ -351,7 +399,8 @@ hand on each platform.
 
 Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 
-- **Automated:** 46 Rust tests cover compiling and PDF output, PNG, SVG, HTML and
+- **Automated:** 51 Rust tests (the math tests download mitex the first time)
+  cover compiling and PDF output, PNG, SVG, HTML and
   Markdown export (including math as LaTeX), page file naming, project creation (including `git init`), error positions,
   highlighting, file writing, autocomplete, hover and symbols, reading and
   rewriting every construct (including refusal of those it cannot keep),
@@ -406,6 +455,14 @@ Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
   export, refusal of HTML export, and which macOS menu items are disabled and
   enabled again. Not tried by hand in the real app window, including whether
   shortcuts of disabled menu items behave there as in the browser.
+- **LaTeX math:** automated tests cover typesetting, a bad equation beside good
+  ones, and what hidden code can load. In a packaged build with a separate app ID,
+  a temporary self-test previewed and exported a file of equations, and one made
+  by Markdown export from Typst math; the rendered pages were inspected. mitex was
+  already downloaded by then. Behavior while offline has not been tried.
+- **Typst math in Markdown:** automated tests cover the syntax guess, the front
+  matter setting, mistakes, and what hidden code can load. A packaged self-test
+  exported a file mixing both syntaxes, and the rendered page was inspected.
 - **Not yet checked by hand in the real app:** native file and message dialogs,
   the macOS menu and shortcuts, the close and quit prompt, drag and drop, saving
   and PDF export through the UI, package download, and installing from the

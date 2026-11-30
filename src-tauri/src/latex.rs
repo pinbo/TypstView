@@ -64,6 +64,10 @@ fn node(element: &HtmlElement) -> String {
         "mo" => operator(&text_content(element)),
         "mtext" => format!("\\text{{{}}}", escape_text(&text_content(element))),
         "mspace" => space(attribute(element, "width").unwrap_or_default()),
+        // Without a line, it is one thing stacked on another.
+        "mfrac" if is_stack(element) => {
+            format!("\\genfrac{{}}{{}}{{0pt}}{{}}{{{}}}{{{}}}", child(0), child(1))
+        }
         "mfrac" => format!("\\frac{{{}}}{{{}}}", child(0), child(1)),
         "msqrt" => format!("\\sqrt{{{}}}", inside(element)),
         "mroot" => format!("\\sqrt[{}]{{{}}}", child(1), child(0)),
@@ -217,6 +221,14 @@ fn fenced(children: &[&HtmlElement]) -> Option<String> {
     }
 
     let (open, close) = (open?, close?);
+    if let [only] = body {
+        if open == "(" && close == ")" && is_stack(only) {
+            let parts: Vec<String> = elements(only).map(node).collect();
+            if let [top, bottom] = &parts[..] {
+                return Some(format!("\\binom{{{top}}}{{{bottom}}}"));
+            }
+        }
+    }
     if !body.iter().any(|c| is_tall(c)) {
         return None;
     }
@@ -229,6 +241,10 @@ fn fenced(children: &[&HtmlElement]) -> Option<String> {
     out.push_str("\\right");
     out.push_str(&operator(&close));
     Some(out)
+}
+
+fn is_stack(element: &HtmlElement) -> bool {
+    tag_name(element) == "mfrac" && attribute(element, "linethickness") == Some("0")
 }
 
 fn is_tall(element: &HtmlElement) -> bool {

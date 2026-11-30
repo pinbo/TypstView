@@ -733,6 +733,7 @@ mod tests {
             ("hat(x) + underbrace(a b, \"two\")", "\\hat{x}+\\underbrace{ab}_{\\text{two}}"),
             ("RR bold(v) cal(A) f'", "\\mathbb{R}\\boldsymbol{v}\\mathcal{A}f'"),
             ("upright(d) {x}", "\\mathrm{d}\\{x\\}"),
+            ("binom(n, k)", "\\binom{n}{k}"),
         ] {
             assert_eq!(markdown(&format!("${typst}$")), format!("${latex}$\n"), "{typst}");
         }
