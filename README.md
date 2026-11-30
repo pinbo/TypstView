@@ -70,6 +70,8 @@ a new tab under such a name.
   shortcut says it is not available: underline, term list, equation,
   table, quote and code editors, citations, bibliography, outline, Edit at Cursor, snippets, the Markdown-to-Typst commands,
   and HTML and Markdown export. There is no autocomplete or hover help.
+- **Typst code** in `typ` blocks and inline code is
+  [run](#running-typst-code).
 - **Preview and PDF, PNG and SVG export** convert the file to Typst, on US Letter
   paper with 1in margins and Typst's default font. It looks like a typeset
   document, not like a web page or GitHub:
@@ -123,11 +125,45 @@ par:
 - Only plain values are accepted: numbers, lengths, text, lists, sums, and the
   color functions `rgb`, `luma`, `cmyk`, `oklab` and `oklch`. Anything else is
   treated as text, so front matter **cannot run code**. Content such as headers
-  cannot be written here.
+  cannot be written here; set it in a [`typ` block](#running-typst-code).
 - HTML images wider than a line are reduced to fit the default page, so with
   narrower lines a wide `<img>` may still stick out.
 - *Paste Markdown as Typst* leaves these settings out. Other Markdown viewers
   ignore them.
+
+### Running Typst code
+
+Somewhat as R Markdown runs R, preview and PDF, PNG and SVG export run Typst
+code in a Markdown file:
+
+````markdown
+```typ
+#set page(footer: context [My CV #h(1fr) #counter(page).display("1/1", both: true)])
+#let scores = (1, 2, 3)
+```
+
+The total is `typ #scores.sum()`.
+````
+
+- A block marked `typ` or `{typ}` is Typst markup, as in a `.typ` file. Only
+  its **result** is shown, not its code.
+- Inline code runs if it is `typ`, a space, and then markup beginning with `#`.
+  Other inline code, including `` `typst #today` ``, is ordinary code.
+- To **show code without running it**, mark the block `typst`. Other languages and
+  indented blocks are never run.
+- What a block defines or sets (`#let`, `#set`, `#show`) holds for the text and
+  blocks after it. Inside a block quote it holds only within the quote. What
+  inline code defines holds only there. Put page settings at the top of the file:
+  later ones start a new page.
+- Math does not see variables defined by code.
+- Code can load **only images and the math package**: it cannot read data files,
+  `#import` other files or use other packages.
+- A mistake in the code is an error without a line number, and the last good
+  preview stays.
+- *Paste Markdown as Typst* does not run code; it stays as code. Other Markdown
+  viewers show it as code too.
+- **Opening a Markdown file runs its code** to show the preview. The file limits
+  above apply, but code can still make compiling slow or change what is shown.
 
 ### Superscript and subscript
 

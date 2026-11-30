@@ -1,8 +1,10 @@
 //! Converting Markdown into Typst markup, for pasting and for previewing and
 //! exporting Markdown files.
 //!
-//! When previewing or exporting a file, math in Typst syntax is typeset by
-//! Typst and LaTeX math by the mitex package. When pasting, math comes through
+//! When previewing or exporting a file, `typ` code blocks and inline code
+//! such as `` `typ #(1 + 2)` `` are run as part of the document. Math in
+//! Typst syntax is typeset by Typst and LaTeX math by the mitex package. When
+//! pasting, that code and math come through
 //! as literal text, set as code, since its syntax is anyone's guess and a Typst
 //! document should not come to depend on a package. Of HTML, the tags `sub`,
 //! `sup`, `mark`, `img` and `br`, and the color of a `span`, are converted. Other things without a Typst counterpart are kept as text or as a raw
@@ -755,7 +757,30 @@ fn events(markdown: &str, options: Options) -> Vec<Event<'_>> {
     events
 }
 
-/// Without `math`, equations are shown as written.
+/// The language of a fenced code block, given what follows its opening fence.
+/// `{typ}`, as R Markdown writes it, is `typ`.
+fn language(info: &str) -> String {
+    let info = info.trim();
+    let info = info.strip_prefix('{').unwrap_or(info);
+    info.split([' ', ',', '{', '}'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Typst blocks in this language are run; to only show code, write `typst`.
+const RUN_LANGUAGE: &str = "typ";
+
+/// The markup in inline code such as `` `typ #today` ``. Anything without the
+/// `#` is ordinary code.
+fn inline_run(code: &str) -> Option<&str> {
+    let rest = code.strip_prefix(RUN_LANGUAGE)?;
+    let markup = rest.strip_prefix(' ')?.trim();
+    markup.starts_with('#').then_some(markup)
+}
+
+/// Without `math`, which is for previewing and exporting, equations are shown
+/// as written and Typst code is not run.
 fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
@@ -811,11 +836,7 @@ fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
                     }
                     Tag::CodeBlock(kind) => {
                         let lang = match kind {
-                            CodeBlockKind::Fenced(info) => info
-                                .split([' ', ',', '{'])
-                                .next()
-                                .unwrap_or_default()
-                                .to_string(),
+                            CodeBlockKind::Fenced(info) => language(info),
                             CodeBlockKind::Indented => String::new(),
                         };
                         targets.push(lang);
@@ -858,7 +879,15 @@ fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
                         let lang = targets.pop().unwrap_or_default();
                         let text = code.take().unwrap_or_default();
                         let text = text.strip_suffix('\n').unwrap_or(&text);
-                        top.block(&write_raw(&lang, text, true));
+                        if math.is_some() && lang == RUN_LANGUAGE {
+                            // As it is, so that what it defines and sets
+                            // holds for the rest of the document.
+                            if !text.trim().is_empty() {
+                                top.block(text);
+                            }
+                        } else {
+                            top.block(&write_raw(&lang, text, true));
+                        }
                     }
                     TagEnd::HtmlBlock => {
                         let source = std::mem::take(&mut html);
@@ -986,7 +1015,14 @@ fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
                 }
             }
             Event::Code(text) => {
-                if text.contains('`') || text.is_empty() {
+                // In an image's description it is only text.
+                let run = (math.is_some() && alt.is_none())
+                    .then(|| inline_run(&text))
+                    .flatten();
+                if let Some(markup) = run {
+                    // The brackets keep it apart from the text around it.
+                    top.call(&format!("#[{markup}]"));
+                } else if text.contains('`') || text.is_empty() {
                     top.call(&format!("#raw({})", string_literal(&text)));
                 } else {
                     top.inline(&format!("`{text}`"));
@@ -1271,6 +1307,65 @@ mod tests {
         let typst = to_typst(everything);
         let result = engine().compile(None, typst.clone(), &[]);
         assert!(result.diagnostics.is_empty(), "{:?}\n{typst}", result.diagnostics);
+    }
+
+    #[test]
+    fn runs_typst_code() {
+        let pick = |e: &Equation| e.choices.first().copied();
+        let run = |markdown: &str| to_document(markdown, "", &pick).source;
+
+        let source = run("```typ\n#let total = (1, 2, 3).sum()\n```\n\n\
+                          ```{typ}\n#set page(footer: context [CV #h(1fr) \
+                          #counter(page).display(\"1/1\", both: true)])\n```\n\n\
+                          Sum: `typ #total`(all).\n");
+        for expected in [
+            "\n\n#let total = (1, 2, 3).sum()\n\n#set page(footer: context [CV",
+            "Sum: #[#total];(all).",
+        ] {
+            assert!(source.contains(expected), "missing {expected:?} in:\n{source}");
+        }
+        assert!(!source.contains('`'), "{source}");
+        let mut engine = engine();
+        engine.set_markdown_for_test(None, source.clone());
+        assert!(!engine.compile_current_fails(""), "{source}");
+
+        // Other code only shows.
+        // Were any of these run, the panic would show.
+        for shown in [
+            "```typst\n#panic()\n```",
+            "```{typst}\n#panic()\n```",
+            "```rust\n#panic()\n```",
+            "    #panic()",
+            "`typst compile a.typ`",
+            "`typst`",
+            "`typst #panic()`",
+            "![`typ #panic()`](a.png)",
+        ] {
+            let source = run(shown);
+            engine.set_markdown_for_test(None, source.clone());
+            assert!(!engine.compile_current_fails("panicked"), "{source}");
+        }
+        engine.set_markdown_for_test(None, run("```typ\n#panic()\n```"));
+        assert!(engine.compile_current_fails("panicked"));
+
+        // Pasting keeps the code as code.
+        assert_eq!(to_typst("```{typ}\n#a\n```"), "```typ\n#a\n```");
+        assert_eq!(to_typst("`typ #a`"), "`typ #a`");
+    }
+
+    #[test]
+    fn typst_code_cannot_read_other_files() {
+        let pick = |e: &Equation| e.choices.first().copied();
+        let path = std::env::temp_dir().join("typstview-run.md");
+        let mut engine = engine();
+        for code in [
+            "```typ\n#read(\"secret.txt\")\n```",
+            "`typ #read(\"secret.txt\")`",
+        ] {
+            let source = to_document(code, "", &pick).source;
+            engine.set_markdown_for_test(Some(&path), source);
+            assert!(engine.compile_current_fails("access denied"), "{code}");
+        }
     }
 
     #[test]
