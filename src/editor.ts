@@ -49,6 +49,12 @@ export interface EditorHooks {
   extensions: Extension[];
 }
 
+/** One document as it was left: text, undo history, selection and scroll. */
+export interface EditorSnapshot {
+  state: EditorState;
+  scroll: StateEffect<unknown> | null;
+}
+
 export class Editor {
   readonly view: EditorView;
   private wrap: boolean;
@@ -108,11 +114,35 @@ export class Editor {
     return this.view.state.doc.toString();
   }
 
-  /** Show another document with a fresh undo history. */
-  load(text: string) {
-    this.view.setState(this.createState(text));
+  /** A document that has not been shown yet, with a fresh undo history. */
+  create(text: string): EditorSnapshot {
+    return { state: this.createState(text), scroll: null };
+  }
+
+  snapshot(): EditorSnapshot {
+    return { state: this.view.state, scroll: this.view.scrollSnapshot() };
+  }
+
+  /** Show another document. This does not count as a change to it. */
+  show({ state, scroll }: EditorSnapshot) {
+    this.view.setState(state);
+    // Wrapping may have been toggled since the document was last on screen.
+    const effects: StateEffect<unknown>[] = [
+      wrapping.reconfigure(this.wrap ? EditorView.lineWrapping : []),
+    ];
+    if (scroll) effects.push(scroll);
+    this.view.dispatch({ effects });
     this.reportCursor(this.view.state);
     this.view.focus();
+  }
+
+  /** Replace the whole text as an edit that can be undone. */
+  replaceText(text: string) {
+    const head = Math.min(this.view.state.selection.main.head, text.length);
+    this.view.dispatch({
+      changes: { from: 0, to: this.view.state.doc.length, insert: text },
+      selection: { anchor: head },
+    });
   }
 
   setWrap(wrap: boolean) {

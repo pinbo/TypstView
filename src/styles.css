@@ -126,6 +126,68 @@ button[aria-pressed="true"] {
   min-width: 52px;
 }
 
+#tabbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 3px 8px 0;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#tabbar > button {
+  margin-bottom: 2px;
+}
+
+#tabs {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  flex: none;
+  max-width: 260px;
+  padding-right: 4px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  color: var(--muted);
+}
+
+.tab:has([aria-selected="true"]) {
+  background: var(--bg);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.tab button {
+  border: 0;
+  background: transparent;
+}
+
+.tab-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-close {
+  padding: 0 5px;
+  line-height: 18px;
+}
+
+.tab .tab-close:hover {
+  background: var(--line);
+  color: var(--text);
+}
+
 #panes {
   --split: 50%;
   flex: 1;

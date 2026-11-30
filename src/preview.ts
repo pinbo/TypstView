@@ -14,6 +14,14 @@ const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2
 /** CSS pixels per Typst point at 100%. */
 const PX_PER_PT = 96 / 72;
 
+/** The pages of a document that is not on screen. */
+export interface PreviewSnapshot {
+  pages: Page[];
+  stale: boolean;
+  top: number;
+  left: number;
+}
+
 export class Preview {
   private pages: Page[] = [];
   /** `null` means fit to width. */
@@ -60,9 +68,35 @@ export class Preview {
     for (const page of this.pages.splice(output.length)) this.discard(page);
   }
 
-  clear() {
+  /** Take the pages off screen, keeping them so they can come back at once. */
+  detach(): PreviewSnapshot {
+    const snapshot = {
+      pages: this.pages,
+      stale: this.container.classList.contains("stale"),
+      top: this.scroller.scrollTop,
+      left: this.scroller.scrollLeft,
+    };
+    for (const page of this.pages) page.element.remove();
+    this.pages = [];
+    return snapshot;
+  }
+
+  /** Show detached pages again, or nothing for a new document. */
+  attach(snapshot: PreviewSnapshot | null) {
     for (const page of this.pages.splice(0)) this.discard(page);
-    this.scroller.scrollTo(0, 0);
+    this.pages = snapshot?.pages ?? [];
+    for (const page of this.pages) {
+      this.container.append(page.element);
+      // The zoom may have changed meanwhile.
+      this.size(page);
+    }
+    this.setStale(snapshot?.stale ?? false);
+    this.scroller.scrollTo(snapshot?.left ?? 0, snapshot?.top ?? 0);
+  }
+
+  /** Free the pages of a snapshot that will not be shown again. */
+  dispose(snapshot: PreviewSnapshot) {
+    for (const page of snapshot.pages) this.discard(page);
   }
 
   /** Dim the pages while they lag behind a document that no longer compiles. */

@@ -40,7 +40,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &item("export-svg", "Export SVG…", None)?,
             &item("export-html", "Export HTML…", None)?,
             &line()?,
-            &item("close", "Close Window", Some("CmdOrCtrl+W"))?,
+            &item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?,
         ],
     )?;
     let edit = Submenu::with_items(
@@ -129,6 +129,9 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         "Window",
         true,
         &[
+            &item("next-tab", "Show Next Tab", Some("CmdOrCtrl+Shift+]"))?,
+            &item("previous-tab", "Show Previous Tab", Some("CmdOrCtrl+Shift+["))?,
+            &line()?,
             &PredefinedMenuItem::minimize(app, None)?,
             &PredefinedMenuItem::maximize(app, None)?,
             &PredefinedMenuItem::fullscreen(app, None)?,

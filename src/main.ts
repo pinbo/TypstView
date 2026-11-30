@@ -7,10 +7,22 @@ import { Prec } from "@codemirror/state";
 import { typstAssist } from "./assist";
 import { backend, Diagnostic } from "./backend";
 import { isDialogOpen } from "./dialog";
-import { Editor } from "./editor";
+import {
+  baseName,
+  buildSession,
+  type DocumentState,
+  fromDisk,
+  type Named,
+  nameOf,
+  nextUntitled,
+  parseSession,
+  tabLabels,
+  toDisk,
+} from "./documents";
+import { Editor, type EditorSnapshot } from "./editor";
 import { exportAs, type ExportKind } from "./export";
 import { insertCommands, SNIPPETS } from "./insert";
-import { Preview } from "./preview";
+import { Preview, type PreviewSnapshot } from "./preview";
 import { newProjectDialog } from "./project";
 import { coalesce } from "./schedule";
 import { WELCOME } from "./welcome";
@@ -24,53 +36,95 @@ const problems = $("problems");
 const problemList = $("problem-list");
 const compileStatus = $("compile-status");
 
-// ---------------------------------------------------------------- Document
+// ---------------------------------------------------------------- Tabs
 
-interface DocumentState {
-  path: string | null;
-  /** Editor text as last loaded or saved. */
-  savedText: string;
-  /** Exact file contents as last loaded or saved, to notice outside edits. */
-  diskText: string | null;
-  /** The editor works with "\n"; these restore the file's own format. */
-  crlf: boolean;
-  bom: boolean;
+interface Tab extends Named {
+  state: DocumentState;
+  /** Where the editor and preview were left; stale while the tab is in front. */
+  editor: EditorSnapshot;
+  preview: PreviewSnapshot | null;
 }
 
-function fromDisk(path: string | null, raw: string): DocumentState & { text: string } {
-  const bom = raw.startsWith("﻿");
-  const body = bom ? raw.slice(1) : raw;
-  const text = body.replace(/\r\n?/g, "\n");
-  return {
-    path,
-    text,
-    savedText: text,
-    diskText: path === null ? null : raw,
-    crlf: body.includes("\r\n"),
-    bom,
-  };
-}
-
-function toDisk(text: string, state: DocumentState): string {
-  return (state.bom ? "﻿" : "") + (state.crlf ? text.replace(/\n/g, "\r\n") : text);
-}
-
-let current: DocumentState = fromDisk(null, "");
-/** Bumped whenever another document is loaded, so late results are dropped. */
+/** The tab in front. Until startup finishes, a placeholder outside `tabs`. */
+let active: Tab;
+let tabs: Tab[] = [];
+/** Bumped whenever another document comes forward, so late results are dropped. */
 let generation = 0;
 
-const isDirty = () => editor.text !== current.savedText;
-const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
-const displayName = () => (current.path ? baseName(current.path) : "Untitled");
+const textOf = (tab: Tab) => (tab === active ? editor.text : tab.editor.state.doc.toString());
+const isDirty = (tab: Tab = active) => textOf(tab) !== tab.state.savedText;
+const displayName = () => nameOf(active);
+const documentPath = () => active.state.path;
+/** Untitled with nothing typed: opening a file may take its place. */
+const isBlank = (tab: Tab) => tab.path === null && !isDirty(tab);
+
+function makeTab(state: DocumentState, text: string): Tab {
+  return {
+    path: state.path,
+    untitled: state.path === null ? nextUntitled(tabs) : 0,
+    state,
+    editor: editor.create(text),
+    preview: null,
+  };
+}
 
 let shownTitle = "";
 function updateTitle() {
   const title = `${isDirty() ? "● " : ""}${displayName()}`;
+  renderTabs();
   if (title === shownTitle) return;
   shownTitle = title;
   $("filename").textContent = title;
-  $("filename").title = current.path ?? "Not saved yet";
+  $("filename").title = active.state.path ?? "Not saved yet";
   void appWindow.setTitle(`${title} — TypstView`);
+}
+
+let shownTabs = "";
+function renderTabs() {
+  const labels = tabLabels(tabs);
+  const shown = tabs.map((tab, i) => ({
+    tab,
+    label: labels[i],
+    dirty: isDirty(tab),
+    front: tab === active,
+  }));
+  // This runs on every keystroke, so only rebuild when something shows.
+  const signature = JSON.stringify(shown.map((t) => [t.label, t.tab.path, t.dirty, t.front]));
+  if (signature === shownTabs) return;
+  shownTabs = signature;
+
+  let front: HTMLElement | undefined;
+  $("tabs").replaceChildren(
+    ...shown.map(({ tab, label, dirty, front: isFront }) => {
+      const item = document.createElement("div");
+      item.className = "tab";
+      item.dataset.dirty = String(dirty);
+      const select = document.createElement("button");
+      select.className = "tab-name";
+      select.role = "tab";
+      select.ariaSelected = String(isFront);
+      select.title = tab.path ?? "Not saved yet";
+      select.textContent = `${dirty ? "● " : ""}${label}`;
+      select.onclick = () => void switchTo(tab);
+      const close = document.createElement("button");
+      close.className = "tab-close";
+      close.textContent = "×";
+      close.title = "Close tab";
+      close.ariaLabel = `Close ${label}`;
+      close.onclick = () => requestClose(tab);
+      // A middle click closes, as in browsers.
+      item.onauxclick = (event) => {
+        if (event.button === 1) requestClose(tab);
+      };
+      item.onmousedown = (event) => {
+        if (event.button === 1) event.preventDefault();
+      };
+      item.append(select, close);
+      if (isFront) front = item;
+      return item;
+    }),
+  );
+  front?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 // ---------------------------------------------------------------- Editor and preview
@@ -84,18 +138,18 @@ let wrap = settings.get("wrap") !== "off";
 
 const insert = insertCommands({
   editor: () => editor,
-  documentPath: () => current.path,
+  documentPath,
   notify: (text, isError) => notify(text, isError),
   recompile: () => requestCompile(),
 });
 
 const editor: Editor = new Editor($("editor"), wrap, {
-  extensions: [typstAssist(() => current.path), Prec.high(keymap.of(insert.keymap))],
+  extensions: [typstAssist(documentPath), Prec.high(keymap.of(insert.keymap))],
   onChange: () => {
     updateTitle();
     requestHighlight();
     requestCompile();
-    requestDraft();
+    requestSession();
   },
   onCursor: (line, column) => {
     $("cursor-position").textContent = `Ln ${line}, Col ${column}`;
@@ -121,7 +175,7 @@ const requestCompile = coalesce(async () => {
   const startTime = performance.now();
   compileStatus.dataset.busy = "true";
   try {
-    const output = await backend.compile(current.path, doc.toString(), preview.hashes);
+    const output = await backend.compile(active.state.path, doc.toString(), preview.hashes);
     if (started !== generation) return;
     if (output.pages) preview.render(output.pages);
     preview.setStale(!output.pages);
@@ -129,6 +183,7 @@ const requestCompile = coalesce(async () => {
     if (editor.view.state.doc === doc) editor.showDiagnostics(output.diagnostics);
     showProblems(output.diagnostics, performance.now() - startTime);
   } catch (error) {
+    if (started !== generation) return;
     compileStatus.textContent = "Compiler failed";
     compileStatus.dataset.state = "error";
     notify(String(error), true);
@@ -210,63 +265,126 @@ async function showError(title: string, error: unknown) {
   await message(String(error), { title, kind: "error" });
 }
 
-// ---------------------------------------------------------------- Draft recovery
+// ---------------------------------------------------------------- Session
 
-// Unsaved text is kept in local storage, so a crash, a forced quit or a logout
-// does not lose it.
-const DRAFT_KEY = "draft";
+// The open tabs and any unsaved text are kept in local storage, so a crash, a
+// forced quit or a logout does not lose them.
+const SESSION_KEY = "session";
+/** The single recovery copy of versions without tabs. */
+const OLD_DRAFT_KEY = "draft";
 
-interface Draft extends DocumentState {
-  text: string;
-}
+/** Nothing is written before the last session is read, or once closing. */
+let recording = false;
 
-/** Set once the user has chosen to close, so a discarded draft stays discarded. */
-let closing = false;
-
-function writeDraft() {
-  if (closing) return;
+function writeSession() {
+  if (!recording) return;
+  const open = tabs.map((tab) => ({ state: tab.state, text: textOf(tab) }));
   try {
-    if (isDirty()) {
-      const draft: Draft = { ...current, text: editor.text };
-      localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-    } else {
-      localStorage.removeItem(DRAFT_KEY);
-    }
+    localStorage.setItem(SESSION_KEY, JSON.stringify(buildSession(open, tabs.indexOf(active))));
   } catch {
-    notify("Document too large to keep a recovery copy", true);
+    notify("Documents too large to keep a recovery copy", true);
   }
 }
 
-const requestDraft = coalesce(async () => writeDraft(), 500);
+const requestSession = coalesce(async () => writeSession(), 500);
 
-function readDraft(): Draft | null {
-  try {
-    return JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "null");
-  } catch {
-    return null;
-  }
-}
+// ---------------------------------------------------------------- Tab actions
 
-// ---------------------------------------------------------------- File actions
-
-function show(state: DocumentState, text: string) {
-  current = state;
+/** Bring a tab to the front, whatever was there before. */
+function display(tab: Tab) {
+  active = tab;
   generation++;
-  preview.clear();
-  editor.load(text);
+  editor.show(tab.editor);
+  preview.attach(tab.preview);
+  tab.preview = null;
   problemList.replaceChildren();
   problems.hidden = true;
+  compileStatus.textContent = "Compiling…";
+  delete compileStatus.dataset.state;
   $("page-count").textContent = "";
   shownTitle = "";
   updateTitle();
-  if (state.path) settings.set("lastFile", state.path);
-  writeDraft();
+  writeSession();
   requestHighlight();
   requestCompile();
 }
 
-/** Ask what to do with unsaved changes. `false` means stay on this document. */
-async function confirmLeave(): Promise<boolean> {
+function activate(tab: Tab) {
+  if (tab === active) return;
+  active.editor = editor.snapshot();
+  active.preview = preview.detach();
+  display(tab);
+}
+
+/** A file may have changed while its tab was out of sight. */
+async function reloadIfUnedited(tab: Tab) {
+  const { path, diskText } = tab.state;
+  if (!path || isDirty(tab)) return;
+  const raw = await backend.readFile(path).catch(() => null);
+  // Look again: reading took a moment.
+  if (raw === null || raw === diskText || tab !== active || isDirty(tab)) return;
+  const { state, text } = fromDisk(path, raw);
+  tab.state = state;
+  editor.replaceText(text);
+  updateTitle();
+  writeSession();
+  notify(`Reloaded ${baseName(path)}, which changed on disk`);
+}
+
+/** A switch the user asked for; not while a window is waiting for an answer. */
+async function switchTo(tab: Tab) {
+  if (busy || isDialogOpen()) return;
+  activate(tab);
+  editor.view.focus();
+  await reloadIfUnedited(tab);
+}
+
+function switchBy(step: number) {
+  const next = tabs[(tabs.indexOf(active) + step + tabs.length) % tabs.length];
+  if (next) void switchTo(next);
+}
+
+function addTab(tab: Tab) {
+  // Beside the tab in front, so related files stay together.
+  tabs.splice(tabs.indexOf(active) + 1, 0, tab);
+  activate(tab);
+}
+
+/** Forget a tab without asking. There is always at least one left. */
+function removeTab(tab: Tab) {
+  const index = tabs.indexOf(tab);
+  if (index < 0) return;
+  tabs.splice(index, 1);
+  if (tab !== active) {
+    if (tab.preview) preview.dispose(tab.preview);
+    updateTitle();
+    return writeSession();
+  }
+  let next = tabs[index] ?? tabs[index - 1];
+  if (!next) tabs.push((next = makeTab(fromDisk(null, "").state, "")));
+  // `display` frees the pages still on screen.
+  display(next);
+}
+
+async function closeTab(tab: Tab) {
+  if (isDirty(tab)) {
+    activate(tab);
+    if (!(await confirmDiscard())) return;
+  }
+  removeTab(tab);
+}
+
+function requestClose(tab: Tab) {
+  if (isDialogOpen()) return;
+  // Closing an empty window's only tab closes the window.
+  if (tabs.length === 1 && isBlank(tab)) return void appWindow.close();
+  void exclusive(() => closeTab(tab));
+}
+
+// ---------------------------------------------------------------- File actions
+
+/** Ask what to do with the front tab's changes. `false` means keep it. */
+async function confirmDiscard(): Promise<boolean> {
   if (!isDirty()) return true;
   const buttons = { yes: "Save", no: "Don't Save", cancel: "Cancel" };
   const answer = await message(`Save the changes to ${displayName()}?`, {
@@ -284,33 +402,44 @@ const TYPST_FILTERS = [
   { name: "All files", extensions: ["*"] },
 ];
 
+/** Open a file in a tab, or come back to the tab that already has it. */
 async function openPath(path: string) {
-  try {
-    const { text, ...state } = fromDisk(path, await backend.readFile(path));
-    show(state, text);
-  } catch (error) {
-    await showError("Could not open the file", error);
+  const existing = tabs.find((tab) => tab.path === path);
+  if (existing) {
+    activate(existing);
+    return reloadIfUnedited(existing);
   }
+  let loaded;
+  try {
+    loaded = fromDisk(path, await backend.readFile(path));
+  } catch (error) {
+    return showError("Could not open the file", error);
+  }
+  const replaced = active && isBlank(active) ? active : null;
+  addTab(makeTab(loaded.state, loaded.text));
+  if (replaced) removeTab(replaced);
 }
 
-async function newDocument() {
-  if (!(await confirmLeave())) return;
-  const { text, ...state } = fromDisk(null, "");
-  show(state, text);
+function newDocument() {
+  addTab(makeTab(fromDisk(null, "").state, ""));
 }
 
-async function openDocument(path?: string) {
-  if (!(await confirmLeave())) return;
-  const chosen = path ?? (await open({ filters: TYPST_FILTERS, multiple: false, directory: false }));
-  if (chosen) await openPath(chosen);
+async function openPaths(paths: string[]) {
+  for (const path of paths) await openPath(path);
+}
+
+async function openDocuments() {
+  const chosen = await open({ filters: TYPST_FILTERS, multiple: true, directory: false });
+  if (chosen) await openPaths(chosen);
 }
 
 async function saveDocument(): Promise<boolean> {
-  if (!current.path) return saveDocumentAs();
-  if (current.diskText !== null) {
+  const { path, diskText } = active.state;
+  if (!path) return saveDocumentAs();
+  if (diskText !== null) {
     // A missing file is fine: saving recreates it.
-    const onDisk = await backend.readFile(current.path).catch(() => null);
-    if (onDisk !== null && onDisk !== current.diskText) {
+    const onDisk = await backend.readFile(path).catch(() => null);
+    if (onDisk !== null && onDisk !== diskText) {
       const buttons = { ok: "Overwrite", cancel: "Cancel" };
       const answer = await message(
         `${displayName()} was changed by another program. Overwrite it with your version?`,
@@ -319,34 +448,42 @@ async function saveDocument(): Promise<boolean> {
       if (answer !== buttons.ok && answer !== "Ok") return false;
     }
   }
-  return writeTo(current.path);
+  return writeTo(path);
 }
 
 async function saveDocumentAs(): Promise<boolean> {
   const path = await save({
     filters: TYPST_FILTERS,
-    defaultPath: current.path ?? "untitled.typ",
+    defaultPath: active.state.path ?? "untitled.typ",
   });
   return path ? writeTo(path) : false;
 }
 
 async function writeTo(path: string): Promise<boolean> {
-  const state = current;
+  const tab = active;
+  const other = tabs.find((t) => t !== tab && t.path === path);
+  if (other) {
+    // Two tabs on one file would overwrite each other's work.
+    await showError(
+      "Could not save the file",
+      `${baseName(path)} is open in another tab. Close that tab first, or choose another name.`,
+    );
+    return false;
+  }
   const text = editor.text;
-  const raw = toDisk(text, state);
+  const raw = toDisk(text, tab.state);
   try {
     await backend.writeFile(path, raw);
   } catch (error) {
     await showError("Could not save the file", error);
     return false;
   }
-  if (current !== state) return true;
-  const moved = state.path !== path;
-  Object.assign(state, { path, savedText: text, diskText: raw });
-  settings.set("lastFile", path);
+  const moved = tab.path !== path;
+  Object.assign(tab.state, { path, savedText: text, diskText: raw });
+  Object.assign(tab, { path, untitled: 0 });
   shownTitle = "";
   updateTitle();
-  writeDraft();
+  writeSession();
   notify(`Saved ${baseName(path)}`);
   if (moved) {
     // Relative includes and images now resolve against the new folder.
@@ -358,14 +495,13 @@ async function writeTo(path: string): Promise<boolean> {
 
 function exportDocument(kind: ExportKind) {
   return exportAs(kind, {
-    documentPath: () => current.path,
+    documentPath,
     documentText: () => editor.text,
     notify,
   });
 }
 
 async function newProject() {
-  if (!(await confirmLeave())) return;
   // Suggest the folder used last time.
   const created = await newProjectDialog(settings.get("projectFolder") ?? "", (folder) =>
     settings.set("projectFolder", folder),
@@ -373,6 +509,22 @@ async function newProject() {
   if (!created) return;
   await openPath(created.main);
   if (created.warning) await showError("Git was not set up", created.warning);
+}
+
+/** Before the window closes, ask about every tab with unsaved changes. */
+async function confirmQuit(): Promise<boolean> {
+  for (const tab of tabs.filter((t) => isDirty(t))) {
+    activate(tab);
+    if (!(await confirmDiscard())) return false;
+  }
+  return true;
+}
+
+/** Remember the tabs for next time, without the changes just discarded. */
+function writeFinalSession() {
+  const saved = tabs.map((tab) => ({ state: tab.state, text: tab.state.savedText }));
+  recording = false;
+  localStorage.setItem(SESSION_KEY, JSON.stringify(buildSession(saved, tabs.indexOf(active))));
 }
 
 // ---------------------------------------------------------------- Layout
@@ -430,9 +582,11 @@ async function exclusive(task: () => Promise<unknown>) {
 
 const actions: Record<string, () => void> = {
   ...insert.actions,
-  new: () => void exclusive(newDocument),
+  new: () => {
+    if (!busy) newDocument();
+  },
   "new-project": () => void exclusive(newProject),
-  open: () => void exclusive(() => openDocument()),
+  open: () => void exclusive(openDocuments),
   save: () => void exclusive(saveDocument),
   "save-as": () => void exclusive(saveDocumentAs),
   export: () => void exclusive(() => exportDocument("pdf")),
@@ -440,6 +594,9 @@ const actions: Record<string, () => void> = {
   "export-svg": () => void exclusive(() => exportDocument("svg")),
   "export-html": () => void exclusive(() => exportDocument("html")),
   close: () => void appWindow.close(),
+  "close-tab": () => requestClose(active),
+  "next-tab": () => switchBy(1),
+  "previous-tab": () => switchBy(-1),
   wrap: () => setWrap(!wrap),
   "view-editor": () => setView("editor"),
   "view-split": () => setView("split"),
@@ -485,7 +642,9 @@ function shortcutFor(event: KeyboardEvent): string | null {
     s: "save",
     e: "export",
     q: "close",
-    w: "close",
+    w: "close-tab",
+    pagedown: "next-tab",
+    pageup: "previous-tab",
     "1": "view-editor",
     "2": "view-split",
     "3": "view-preview",
@@ -512,7 +671,78 @@ if (!isMac) {
   );
 }
 
+// Ctrl+Tab switches tabs on every platform. It is caught here, before the
+// editor can treat it as Tab.
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key !== "Tab" || !event.ctrlKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    perform(event.shiftKey ? "previous-tab" : "next-tab");
+  },
+  { capture: true },
+);
+
 // ---------------------------------------------------------------- Startup
+
+/** Reopen the last session's tabs, then any file named on the command line. */
+async function restoreSession(requested: string | null) {
+  const session = parseSession(
+    localStorage.getItem(SESSION_KEY),
+    localStorage.getItem(OLD_DRAFT_KEY),
+    settings.get("lastFile"),
+  );
+  const firstLaunch = [SESSION_KEY, OLD_DRAFT_KEY, "setting.lastFile"].every(
+    (key) => localStorage.getItem(key) === null,
+  );
+
+  let restore = true;
+  const unsaved = session.tabs.flatMap((t) => (t.draft ? [t.path] : []));
+  if (unsaved.length) {
+    const buttons = { yes: "Restore", no: "Discard", cancel: "Cancel" };
+    const names = unsaved.map((p) => (p ? baseName(p) : "an untitled document"));
+    const answer = await message(`Restore unsaved changes to ${names.join(", ")}?`, {
+      title: "Recovered documents",
+      buttons,
+    });
+    // Only an explicit "Discard" throws the text away; Escape restores it.
+    restore = answer !== buttons.no && answer !== "No";
+  }
+
+  let front: Tab | undefined;
+  for (const [i, saved] of session.tabs.entries()) {
+    let tab: Tab | undefined;
+    if (saved.draft && restore) {
+      const { text, ...state } = saved.draft;
+      tab = makeTab(state, text);
+    } else if (saved.path) {
+      // A file that has since gone is left out.
+      const raw = await backend.readFile(saved.path).catch(() => null);
+      if (raw !== null) {
+        const { state, text } = fromDisk(saved.path, raw);
+        tab = makeTab(state, text);
+      }
+    }
+    if (!tab) continue;
+    tabs.push(tab);
+    if (i <= session.active || !front) front = tab;
+  }
+
+  if (!front) {
+    const { state } = fromDisk(null, "");
+    const text = firstLaunch ? WELCOME : "";
+    tabs.push((front = makeTab({ ...state, savedText: text }, text)));
+  }
+  display(front);
+  if (requested) await openPath(requested);
+  else await reloadIfUnedited(front);
+
+  recording = true;
+  writeSession();
+  localStorage.removeItem(OLD_DRAFT_KEY);
+  localStorage.removeItem("setting.lastFile");
+}
 
 async function start() {
   setView((settings.get("view") as View | null) ?? "split");
@@ -526,49 +756,36 @@ async function start() {
   await appWindow.onCloseRequested(async (event) => {
     event.preventDefault();
     await exclusive(async () => {
-      if (!(await confirmLeave())) return;
-      closing = true;
-      localStorage.removeItem(DRAFT_KEY);
+      if (!(await confirmQuit())) return;
+      writeFinalSession();
       await appWindow.destroy();
     });
   });
 
   await appWindow.onDragDropEvent((event) => {
     if (event.payload.type !== "drop") return;
-    const [path] = event.payload.paths;
-    if (path) void exclusive(() => openDocument(path));
+    const { paths } = event.payload;
+    if (paths.length && !isDialogOpen()) void exclusive(() => openPaths(paths));
   });
 
-  window.addEventListener("beforeunload", writeDraft);
+  window.addEventListener("beforeunload", writeSession);
   // Files next to the document may have changed while we were in the background.
   window.addEventListener("focus", requestCompile);
 
-  const draft = readDraft();
-  const requested = await backend.startupFile();
-  if (draft) {
-    const { text, ...state } = draft;
-    const buttons = { yes: "Restore", no: "Discard", cancel: "Cancel" };
-    const name = state.path ? baseName(state.path) : "an untitled document";
-    const answer = await message(`Restore unsaved changes to ${name}?`, {
-      title: "Recovered document",
-      buttons,
-    });
-    // Only an explicit "Discard" throws the text away; Escape restores it.
-    if (answer !== buttons.no && answer !== "No") return show(state, text);
-    localStorage.removeItem(DRAFT_KEY);
-  }
-
-  const path = requested ?? settings.get("lastFile");
-  if (path) {
-    try {
-      const { text, ...state } = fromDisk(path, await backend.readFile(path));
-      return show(state, text);
-    } catch (error) {
-      if (requested) await showError("Could not open the file", error);
-    }
-  }
-  const { text: _, ...state } = fromDisk(null, "");
-  show({ ...state, savedText: WELCOME }, WELCOME);
+  await restoreSession(await backend.startupFile());
 }
 
-start().catch((error) => notify(`Startup failed: ${error}`, true));
+// Commands that touch documents wait until the tabs are back.
+active = makeTab(fromDisk(null, "").state, "");
+busy = true;
+start()
+  .catch((error) => {
+    // Still offer a tab to work in. Nothing is recorded, so the last session
+    // is there to try again with.
+    if (!tabs.length) {
+      tabs.push(active);
+      updateTitle();
+    }
+    notify(`Startup failed: ${error}`, true);
+  })
+  .finally(() => (busy = false));

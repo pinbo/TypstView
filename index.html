@@ -8,9 +8,9 @@
   </head>
   <body>
     <header id="toolbar">
-      <button data-action="new" title="New document (Mod+N)">New</button>
+      <button data-action="new" title="New document in a new tab (Mod+N)">New</button>
       <button data-action="new-project" title="Create a project folder (Mod+Shift+N)">New Project</button>
-      <button data-action="open" title="Open a file (Mod+O)">Open</button>
+      <button data-action="open" title="Open files in tabs (Mod+O)">Open</button>
       <button data-action="save" title="Save (Mod+S)">Save</button>
       <button data-action="save-as" title="Save under a new name (Mod+Shift+S)">Save As</button>
       <button data-action="export" title="Export as PDF (Mod+E)">Export PDF</button>
@@ -87,6 +87,11 @@
         <button data-action="symbols" title="Insert a symbol">Ω</button>
         <button data-action="edit-at-cursor" title="Open the visual editor for what is at the cursor (Mod+.)">Edit at Cursor</button>
       </span>
+    </nav>
+
+    <nav id="tabbar" aria-label="Open files">
+      <div id="tabs" role="tablist"></div>
+      <button data-action="new" title="New tab (Mod+N)" aria-label="New tab">+</button>
     </nav>
 
     <main id="panes" data-view="split">

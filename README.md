@@ -17,6 +17,7 @@ This is a first version. It has been **run only on macOS (Apple Silicon)**. See
 - Compile errors and warnings: underlined in the editor, marked in the gutter and
   listed in a panel. Click an entry for the open document to jump to it. While the
   document has errors, the last good preview stays visible, dimmed.
+- Several files open at once, in [tabs](#tabs).
 - New, open, save, save as, drag and drop, and `typstview file.typ` on the command line.
 - New projects with a Git repository (see [Projects](#projects)).
 - Export of the current buffer as PDF, PNG, SVG or HTML (see
@@ -29,6 +30,27 @@ This is a first version. It has been **run only on macOS (Apple Silicon)**. See
   program, and saves that go through a temporary file.
 - CRLF line endings and a UTF-8 BOM are preserved. (A file that mixes line
   endings is saved with CRLF.)
+
+## Tabs
+
+**New** (or **+** beside the tabs) and **Open** add a tab; the open window and
+drag and drop accept several files. Opening a file that already has a tab goes to
+that tab. An untitled tab with nothing typed in it gives way to the file you open.
+
+- Each tab keeps its own text, undo history, cursor, scroll positions and
+  preview. Wrapping, layout and zoom apply to all tabs.
+- A dot marks unsaved changes. Files with the same name also show their folder.
+- Close a tab with its **×**, a middle click or Mod+W; unsaved changes are asked
+  about first. Closing the last tab leaves an empty one, and Mod+W on that closes
+  the window. Quitting asks about each unsaved tab.
+- The next launch reopens the tabs, and offers to restore unsaved text.
+- A file without unsaved changes is reloaded when you switch to its tab if
+  another program changed it.
+- **The preview and export are of the tab in front**, compiled on its own. It
+  reads the other files **as saved on disk**: after editing an included file in
+  one tab, save it to see the change in the main file's tab. In a new project,
+  the section file's own tab reports the citation as an error, because the
+  bibliography is in `main.typ`.
 
 ## Projects
 
@@ -235,6 +257,9 @@ hand on each platform.
 |---|---|
 | New / Open / Save / Save As | Mod+N / Mod+O / Mod+S / Mod+Shift+S |
 | New project | Mod+Shift+N |
+| Close tab / Quit | Mod+W / Mod+Q |
+| Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab |
+| Next / previous tab, also | Cmd+Shift+] / [ on macOS; Ctrl+PageDown / PageUp elsewhere |
 | Export PDF | Mod+E |
 | Editor only / Split / Preview only | Mod+1 / Mod+2 / Mod+3 |
 | Toggle line wrapping | Alt/Option+Z |
@@ -269,8 +294,8 @@ Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
   export, page file naming, project creation (including `git init`), error positions,
   highlighting, file writing, autocomplete, hover and symbols, reading and
   rewriting every construct (including refusal of those it cannot keep),
-  Markdown conversion and bibliography files. 8 Node tests cover the formatting
-  commands. The dialogs have no automated tests.
+  Markdown conversion and bibliography files. 14 Node tests cover the formatting
+  commands, tab names and what is remembered between launches. The dialogs have no automated tests.
 - **Real app (development and packaged `.app`):** launching with a file,
   highlighting, line wrapping, preview rendering including an included file, and
   the display of a compile error.
@@ -297,6 +322,16 @@ Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
   toolbar items, menu items and folder and save dialogs have not been tried by
   hand in the real app. Project creation without Git installed, and on Windows,
   is untested.
+- **Tabs:** exercised in the browser harness with the real compiler: switching
+  (including each tab's undo history, cursor, scroll positions and last good
+  preview), closing and quitting with each answer, saving onto a file open in
+  another tab, reloading after outside changes, restoring and discarding after a
+  reload, and a failed startup. In a packaged build with a separate app ID, a
+  temporary self-test opened files, switched, reloaded, made and closed a tab,
+  and found its tabs again on a second launch. The tab bar has not been seen or
+  clicked in the real app window, and the new shortcuts and menu items have not
+  been pressed there. Multi-file open and drag and drop are untried with the real
+  system.
 - **Not yet checked by hand in the real app:** native file and message dialogs,
   the macOS menu and shortcuts, the close and quit prompt, drag and drop, saving
   and PDF export through the UI, package download, and installing from the
@@ -310,11 +345,15 @@ Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 
 ## Known limitations
 
-- One document and one window. Running two copies at once is not supported
-  because they share the recovery copy.
+- One window. Running two copies at once is not supported because they share the
+  remembered tabs and recovery copies.
+- The preview follows the tab in front; there is no way to keep it on a main file
+  while editing another. Two spellings of one path (for example through a link)
+  open two tabs.
 - Quitting from the Dock or logging out on macOS may skip the unsaved-changes
   prompt; the text is offered for recovery at the next launch. Recovery copies
-  are written about every half second, and very large documents may not fit.
+  are written about every half second, and very large unsaved documents may not
+  fit.
 - Links in the preview are not clickable.
 - The formatting commands, apart from text color, do not check whether the cursor is in math or code.
 - The whole document is re-highlighted on each change, which may be slow for very
@@ -329,8 +368,8 @@ Features TypstEdit has that this version leaves out:
 - **More editing:** automatic Markdown conversion on ordinary paste, WYSIWYG
   equation editing, merged table cells and cell styling, and TypstEdit's other
   pickers and editors (layout, external data, foundation items and more).
-- **Projects:** file sidebar, tabs and multiple windows, a chosen project root
-  and main file, find in project, outline, recent files and welcome screen,
+- **Projects:** file sidebar, multiple windows, a chosen project root and main
+  file, find in project, outline, recent files and welcome screen,
   a choice of project templates, notebooks, backups.
 - **Git:** the source control panel.
 - **Import and export:** PDF and LyX import; Markdown and "Standard Typst"
@@ -350,7 +389,8 @@ and code signing.
 
 ```
 .github/workflows/   CI: tests and installers for each platform
-src/                 frontend: main.ts (app), editor.ts, preview.ts, assist.ts
+src/                 frontend: main.ts (app), documents.ts (tabs and session),
+                     editor.ts, preview.ts, assist.ts
                      (autocomplete), insert.ts, forms.ts, dialog.ts, format.ts,
                      export.ts, project.ts
 src-tauri/src/       engine.rs (Typst), ide.rs, constructs.rs (visual editor model),
