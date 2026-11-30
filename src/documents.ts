@@ -79,10 +79,7 @@ export const isMarkdown = (path: string | null) => /\.(md|markdown)$/i.test(path
 /** Commands that write or need Typst. */
 const TYPST_ONLY = new Set([
   "underline",
-  "highlight",
   "text-color",
-  "subscript",
-  "superscript",
   "term-list",
   "insert-equation",
   "insert-table",

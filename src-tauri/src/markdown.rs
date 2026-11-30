@@ -11,7 +11,9 @@
 
 use std::collections::HashMap;
 
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd,
+};
 
 use crate::constructs::{string_literal, write_raw};
 use crate::html_tags::{self, Piece};
@@ -543,6 +545,181 @@ pub fn to_typst(markdown: &str) -> String {
     convert(markdown, None)
 }
 
+/// A `^` or `~` in ordinary text.
+struct Mark {
+    /// Where it is in the source, and in which event.
+    at: usize,
+    event: usize,
+    sign: u8,
+}
+
+/// The parser's events, with `x^2^` and `H~2~O` turned into `sup` and `sub`
+/// tags. The parser's own versions do not work inside a word.
+///
+/// As in Pandoc, nothing between a pair of these signs may be a space.
+fn events(markdown: &str, options: Options) -> Vec<Event<'_>> {
+    let parsed: Vec<_> = Parser::new_ext(markdown, options)
+        .into_offset_iter()
+        .collect();
+    let bytes = markdown.as_bytes();
+    let mut marks = Vec::new();
+    // For each event, what it is replaced with if it is a lone-tilde pair.
+    let mut subscripts = HashMap::new();
+    // Inside code, front matter, an image's description or a written-out
+    // address, signs are only themselves.
+    let mut verbatim = Vec::new();
+    for (index, (event, range)) in parsed.iter().enumerate() {
+        match event {
+            Event::Start(tag) => {
+                verbatim.push(matches!(
+                    tag,
+                    Tag::CodeBlock(_)
+                        | Tag::MetadataBlock(_)
+                        | Tag::Image { .. }
+                        | Tag::Link {
+                            link_type: LinkType::Autolink | LinkType::Email,
+                            ..
+                        }
+                ));
+                // `~x~` on its own comes through as strikethrough.
+                let source = &markdown[range.clone()];
+                if matches!(tag, Tag::Strikethrough)
+                    && !source.starts_with("~~")
+                    && !source.contains(char::is_whitespace)
+                {
+                    subscripts.insert(index, "<sub>");
+                    let mut depth = 0;
+                    let end = parsed[index..].iter().position(|(e, _)| {
+                        match e {
+                            Event::Start(_) => depth += 1,
+                            Event::End(_) => depth -= 1,
+                            _ => {}
+                        }
+                        depth == 0
+                    });
+                    if let Some(end) = end {
+                        subscripts.insert(index + end, "</sub>");
+                    }
+                }
+            }
+            Event::End(_) => {
+                verbatim.pop();
+            }
+            // Only text that is as written: not a decoded `&..;`.
+            Event::Text(text)
+                if !verbatim.contains(&true) && markdown.get(range.clone()) == Some(&**text) =>
+            {
+                for at in range.clone() {
+                    let sign = bytes[at];
+                    if !matches!(sign, b'^' | b'~') {
+                        continue;
+                    }
+                    let escapes = bytes[..at].iter().rev().take_while(|&&b| b == b'\\').count();
+                    // Two together are something else, and `[^` is a footnote.
+                    let doubled = bytes.get(at + 1) == Some(&sign)
+                        || (at > 0 && bytes[at - 1] == sign);
+                    let footnote = sign == b'^' && at > 0 && bytes[at - 1] == b'[';
+                    if escapes % 2 == 0 && !doubled && !footnote {
+                        marks.push(Mark {
+                            at,
+                            event: index,
+                            sign,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Whether the two can be a pair.
+    let pair = |open: &Mark, close: &Mark| {
+        let inside = &markdown[open.at + 1..close.at];
+        if inside.is_empty() || inside.contains(|c: char| c.is_whitespace() || c == '|') {
+            return false;
+        }
+        // Not two signs from one bare web address.
+        let word = markdown[..open.at]
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or_default();
+        if word.contains("://") || inside.contains("://") {
+            return false;
+        }
+        // Formatting that starts between them must end between them.
+        let mut depth = 0i32;
+        parsed[open.event + 1..close.event.max(open.event + 1)]
+            .iter()
+            .all(|(event, _)| {
+                match event {
+                    Event::Start(_) => depth += 1,
+                    Event::End(_) => depth -= 1,
+                    _ => {}
+                }
+                depth >= 0
+            })
+            && depth == 0
+    };
+    // Where tags go, and which: `(at, tag)`.
+    let mut tags: Vec<(usize, &'static str)> = Vec::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut used = vec![false; marks.len()];
+    for (i, open) in marks.iter().enumerate() {
+        if used[i] {
+            continue;
+        }
+        let next = (i + 1..marks.len()).find(|&j| marks[j].sign == open.sign);
+        let Some(j) = next.filter(|&j| !used[j] && pair(open, &marks[j])) else {
+            continue;
+        };
+        let (from, to) = (open.at, marks[j].at);
+        // One pair may hold another, but they may not cross.
+        if pairs
+            .iter()
+            .any(|&(a, b)| (a < from && from < b) != (a < to && to < b))
+        {
+            continue;
+        }
+        pairs.push((from, to));
+        used[i] = true;
+        used[j] = true;
+        let (before, after) = match open.sign {
+            b'^' => ("<sup>", "</sup>"),
+            _ => ("<sub>", "</sub>"),
+        };
+        tags.push((from, before));
+        tags.push((to, after));
+    }
+    tags.sort_unstable_by_key(|&(at, _)| at);
+
+    let mut tags = tags.into_iter().peekable();
+    let mut events = Vec::with_capacity(parsed.len());
+    for (index, (event, range)) in parsed.into_iter().enumerate() {
+        if let Some(tag) = subscripts.get(&index) {
+            events.push(Event::InlineHtml((*tag).into()));
+            continue;
+        }
+        let split = matches!(event, Event::Text(_))
+            && tags.peek().is_some_and(|(at, _)| range.contains(at));
+        if !split {
+            events.push(event);
+            continue;
+        }
+        let mut start = range.start;
+        while let Some((at, tag)) = tags.next_if(|(at, _)| range.contains(at)) {
+            if at > start {
+                events.push(Event::Text(markdown[start..at].into()));
+            }
+            events.push(Event::InlineHtml(tag.into()));
+            start = at + 1;
+        }
+        if range.end > start {
+            events.push(Event::Text(markdown[start..range.end].into()));
+        }
+    }
+    events
+}
+
 /// Without `math`, equations are shown as written.
 fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
     let options = Options::ENABLE_TABLES
@@ -567,7 +744,7 @@ fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
     // Plain text of the image being read, for its alternative text.
     let mut alt: Option<String> = None;
 
-    for event in Parser::new_ext(&markdown, options) {
+    for event in events(&markdown, options) {
         // Front matter describes the file; it is not part of the text.
         match &event {
             Event::Start(Tag::MetadataBlock(_)) => metadata = true,
@@ -971,6 +1148,52 @@ mod tests {
         let everything = "H<sub>2</sub>O, x<sup>2</sup>, <mark>**m**</mark>(x) ~~s~~<sub>[y]</sub>.z\n\n\
                           - <sub>one\n- two</sub>\n\n| <mark>a</mark> | b<sup>#</sup> |\n|---|---|\n\n\
                           <sub>\n]] #panic(1) [[ // \"\n</sub>\n";
+        let typst = to_typst(everything);
+        let result = engine().compile(None, typst.clone(), &[]);
+        assert!(result.diagnostics.is_empty(), "{:?}\n{typst}", result.diagnostics);
+    }
+
+    #[test]
+    fn converts_carets_and_tildes() {
+        for (markdown, typst) in [
+            ("x^2^", "x#super[2]"),
+            ("H~2~O", "H#sub[2]O"),
+            ("x^2^ + y^2^ = H~2~O~2~", "x#super[2] + y#super[2] = H#sub[2]O#sub[2]"),
+            ("the 1^st^, CO~2~.", "the 1#super[st], CO#sub[2]."),
+            ("^a^ and ~b~", "#super[a] and #sub[b]"),
+            ("x^**2**^ and a~*i*~", "x#super[#strong[2]] and a#sub[#emph[i]]"),
+            ("x^a~i~^", "x#super[a#sub[i]]"),
+            ("x^2^(a) H~2~.b", "x#super[2];(a) H#sub[2];.b"),
+            ("[H~2~O](u)", "#link(\"u\")[H#sub[2]O]"),
+            // Strikethrough is as it was.
+            ("~~gone~~", "#strike[gone]"),
+            ("~two words~", "#strike[two words]"),
+            // Spaces, a lone sign, an escape or code leave signs as they are.
+            ("a^two words^", "a^two words^"),
+            ("2^10 and 2^20", "2^10 and 2^20"),
+            ("about ~5 or ~10", "about \\~5 or \\~10"),
+            ("x\\^2\\^ H\\~2\\~O", "x^2^ H\\~2\\~O"),
+            ("`x^2^ H~2~O`", "`x^2^ H~2~O`"),
+            ("a^^b", "a^^b"),
+            ("*a^*.b^", "_a^_.b^"),
+        ] {
+            assert_eq!(to_typst(markdown), typst, "{markdown:?}");
+        }
+        for kept in [
+            "```\nx^2^\n```",
+            "see http://a.example/~me/x~y here",
+            "<http://a.example/~me~>",
+            "![x^2^](a.png)",
+            "undefined[^a]b[^c]",
+        ] {
+            let typst = to_typst(kept);
+            assert!(!typst.contains("#super") && !typst.contains("#sub"), "{kept}: {typst}");
+        }
+        // A pair cannot reach from one table cell into the next.
+        let table = to_typst("|a^|b^|\n|-|-|\n|1|2|");
+        assert!(!table.contains("#super"), "{table}");
+        let everything = "x^2^~i~ *a*^b^ ~~c~d~~~ 2^10 and 2^20 H~2~O^+^[l](u_v)\n\n\
+                          | e^x^ | y~0~ |\n|---|---|\n\n# T^m^\n\nn[^1] ^#^ ~]~\n\n[^1]: z^2^\n";
         let typst = to_typst(everything);
         let result = engine().compile(None, typst.clone(), &[]);
         assert!(result.diagnostics.is_empty(), "{:?}\n{typst}", result.diagnostics);

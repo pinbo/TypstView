@@ -9,6 +9,8 @@ import {
   toggleMarkdownList,
   toggleMarkdownQuote,
   toggleMarkdownStyle,
+  toggleMarkdownTag,
+  type MarkdownTag,
 } from "./markdown-format.ts";
 
 /** Run a command on text in which `|` marks the ends of the selection. */
@@ -43,6 +45,27 @@ test("markdown styles toggle, and bold and italic share their stars", () => {
   assert.equal(apply((s) => toggleMarkdownStyle(s, "inline-code"), "`|code|`"), "|code|");
 });
 
+test("highlight, subscript and superscript toggle HTML tags", () => {
+  const tag = (command: MarkdownTag) => (s: EditorState) => toggleMarkdownTag(s, command);
+  assert.equal(apply(tag("highlight"), "a |word| b"), "a <mark>|word|</mark> b");
+  assert.equal(apply(tag("highlight"), "a <mark>|word|</mark> b"), "a |word| b");
+  assert.equal(apply(tag("subscript"), "H|2|O"), "H<sub>|2|</sub>O");
+  assert.equal(apply(tag("subscript"), "H|<sub>2</sub>|O"), "H|2|O");
+  assert.equal(apply(tag("superscript"), "x| 2 |"), "x <sup>|2|</sup> ");
+  assert.equal(apply(tag("superscript"), "x|"), "x<sup>|</sup>");
+  assert.equal(apply(tag("superscript"), "x<sup>|</sup>"), "x|");
+  // The short forms come off too, but not strikethrough or spaced carets.
+  assert.equal(apply(tag("superscript"), "x^|2|^"), "x|2|");
+  assert.equal(apply(tag("subscript"), "H~|2|~O"), "H|2|O");
+  assert.equal(apply(tag("subscript"), "~~|gone|~~"), "~~<sub>|gone|</sub>~~");
+  assert.equal(apply(tag("superscript"), "^|a b|^"), "^<sup>|a b|</sup>^");
+  // Two tagged words are wrapped as one, not cut apart.
+  assert.equal(
+    apply(tag("subscript"), "|<sub>a</sub> <sub>b</sub>|"),
+    "<sub>|<sub>a</sub> <sub>b</sub>|</sub>",
+  );
+});
+
 test("markdown headings, lists and quotes", () => {
   assert.equal(apply((s) => setMarkdownHeading(s, 2), "# Ti|tle"), "## Ti|tle");
   assert.equal(apply((s) => setMarkdownHeading(s, 0), "### Ti|tle"), "Ti|tle");
@@ -73,7 +96,10 @@ test("files are Markdown by name, and some actions are not for them", () => {
   for (const action of ["underline", "text-color", "insert-table", "snippet-date", "export-html"]) {
     assert.ok(unavailableInMarkdown(action), action);
   }
-  for (const action of ["bold", "comment", "insert-link", "symbols", "export", "export-png", "save"]) {
+  for (const action of [
+    "bold", "comment", "insert-link", "symbols", "export", "export-png", "save",
+    "highlight", "subscript", "superscript",
+  ]) {
     assert.ok(!unavailableInMarkdown(action), action);
   }
 });

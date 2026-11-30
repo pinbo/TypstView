@@ -64,11 +64,11 @@ a new tab under such a name.
   strikethrough, inline code, headings, bullet and numbered lists, block quote,
   code block, comment (`<!-- -->`), link, image, footnote, and the symbol picker
   (which inserts the character). Link, image and footnote insert text to fill in;
-  they do not open the visual editors.
+  they do not open the visual editors. **Highlight, subscript and superscript**
+  write `<mark>`, `<sub>` and `<sup>` tags.
 - **Everything else is grayed out** in the toolbar and the macOS menu, and its
-  shortcut says it is not available: underline, highlight, text color, sub- and
-  superscript, term list, equation, table, quote and code editors, citations,
-  bibliography, outline, Edit at Cursor, snippets, the Markdown-to-Typst commands,
+  shortcut says it is not available: underline, text color, term list, equation,
+  table, quote and code editors, citations, bibliography, outline, Edit at Cursor, snippets, the Markdown-to-Typst commands,
   and HTML and Markdown export. There is no autocomplete or hover help.
 - **Preview and PDF, PNG and SVG export** convert the file to Typst, on US Letter
   paper with 1in margins and Typst's default font. It looks like a typeset
@@ -82,6 +82,19 @@ a new tab under such a name.
   - Links to headings in the same file are plain text.
   - Errors, such as a missing image, are listed without a line number and
     cannot be clicked.
+
+### Superscript and subscript
+
+`x^2^` is superscript and `H~2~O` is subscript, as in Pandoc; the tags
+`<sup>` and `<sub>` work too.
+
+- There can be **no spaces** between the two signs, so `2^10 and 2^20` and
+  `~two words~` keep their usual meaning (the latter is strikethrough). Use the
+  tags for text with spaces. `~~text~~` is strikethrough as before.
+- Without spaces, a pair is a pair: `2^10+2^20` raises `10+2`. Write `\^` or `\~`
+  for the sign itself. Code, math and web addresses are left alone.
+- **Other viewers differ.** GitHub shows `^2^` as written and `~2~` as
+  strikethrough, but supports the tags, which is why the toolbar writes them.
 
 ### HTML
 
@@ -414,12 +427,12 @@ hand on each platform.
 
 Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 
-- **Automated:** 53 Rust tests (the math tests download mitex the first time)
+- **Automated:** 54 Rust tests (the math tests download mitex the first time)
   cover compiling and PDF output, PNG, SVG, HTML and
   Markdown export (including math as LaTeX), page file naming, project creation (including `git init`), error positions,
   highlighting, file writing, autocomplete, hover and symbols, reading and
   rewriting every construct (including refusal of those it cannot keep),
-  Markdown conversion and bibliography files. 18 Node tests cover the formatting
+  Markdown conversion and bibliography files. 19 Node tests cover the formatting
   commands, tab names and what is remembered between launches. The dialogs have no automated tests.
 - **Real app (development and packaged `.app`):** launching with a file,
   highlighting, line wrapping, preview rendering including an included file, and

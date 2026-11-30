@@ -25,11 +25,14 @@ import {
   insertMarkdownFootnote,
   insertMarkdownLink,
   MARKDOWN_STYLES,
+  MARKDOWN_TAGS,
   setMarkdownHeading,
   toggleMarkdownList,
   toggleMarkdownQuote,
   toggleMarkdownStyle,
+  toggleMarkdownTag,
   type MarkdownStyle,
+  type MarkdownTag,
 } from "./markdown-format";
 import { blank, formFor, TITLES, type FormContext } from "./forms";
 
@@ -553,6 +556,9 @@ export function insertCommands(host: Host) {
   };
   for (const name of Object.keys(MARKDOWN_STYLES) as MarkdownStyle[]) {
     markdownActions[name] = () => run((s) => toggleMarkdownStyle(s, name));
+  }
+  for (const name of Object.keys(MARKDOWN_TAGS) as MarkdownTag[]) {
+    markdownActions[name] = () => run((s) => toggleMarkdownTag(s, name));
   }
   for (const level of [0, 1, 2, 3, 4]) {
     markdownActions[`heading-${level}`] = () => run((s) => setMarkdownHeading(s, level));

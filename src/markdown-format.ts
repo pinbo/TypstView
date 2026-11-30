@@ -72,6 +72,90 @@ export function toggleMarkdownStyle(state: EditorState, style: MarkdownStyle): T
   });
 }
 
+/** The commands that Markdown can only write as HTML tags. */
+export const MARKDOWN_TAGS = {
+  highlight: "mark",
+  subscript: "sub",
+  superscript: "sup",
+} as const;
+
+export type MarkdownTag = keyof typeof MARKDOWN_TAGS;
+
+/** The short forms of two of them, `x^2^` and `H~2~O`. */
+const SHORT: Partial<Record<MarkdownTag, string>> = { subscript: "~", superscript: "^" };
+
+/** Whether every closing tag in `text` follows its own opening tag. */
+function balanced(text: string, name: string): boolean {
+  let depth = 0;
+  for (const [token] of text.matchAll(new RegExp(`</?${name}>`, "g"))) {
+    depth += token[1] === "/" ? -1 : 1;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+/** Put the tag around each selection, or take it away if it is already there. */
+export function toggleMarkdownTag(state: EditorState, command: MarkdownTag): TransactionSpec {
+  const name = MARKDOWN_TAGS[command];
+  const open = `<${name}>`;
+  const close = `</${name}>`;
+  const short = SHORT[command];
+  const doc = state.doc.toString();
+
+  return state.changeByRange((range) => {
+    const { from, to } = range;
+    const text = doc.slice(from, to);
+    const around = (before: string, after: string) =>
+      from >= before.length &&
+      doc.slice(from - before.length, from) === before &&
+      doc.startsWith(after, to);
+    /** Take away what is just outside the selection. */
+    const unwrap = (before: number, after: number) => ({
+      changes: [
+        { from: from - before, to: from },
+        { from: to, to: to + after },
+      ],
+      range: EditorSelection.range(from - before, to - before),
+    });
+    if (around(open, close) && balanced(text, name)) return unwrap(open.length, close.length);
+    // A lone `~` or `^` on each side, with no spaces between.
+    if (
+      short &&
+      text &&
+      !/\s/.test(text) &&
+      around(short, short) &&
+      run(doc, from - 1, -1, short) === 1 &&
+      run(doc, to, 1, short) === 1
+    ) {
+      return unwrap(1, 1);
+    }
+    // The tags were selected along with the text.
+    const inner = text.slice(open.length, text.length - close.length);
+    if (
+      text.length >= open.length + close.length &&
+      text.startsWith(open) &&
+      text.endsWith(close) &&
+      balanced(inner, name)
+    ) {
+      return {
+        changes: { from, to, insert: inner },
+        range: EditorSelection.range(from, from + inner.length),
+      };
+    }
+    // Leave surrounding spaces outside the tags.
+    const blank = !text.trim();
+    const start = from + (blank ? 0 : text.length - text.trimStart().length);
+    const end = blank ? to : from + text.trimEnd().length;
+    return {
+      changes: [
+        { from: start, insert: open },
+        { from: end, insert: close },
+      ],
+      range: EditorSelection.range(start + open.length, end + open.length),
+    };
+  });
+}
+
 /** The lines touched by any selection, each once. */
 function selectedLines(state: EditorState) {
   const lines = new Map<number, ReturnType<EditorState["doc"]["line"]>>();
