@@ -65,16 +65,17 @@ a new tab under such a name.
   code block, comment (`<!-- -->`), link, image, footnote, and the symbol picker
   (which inserts the character). Link, image and footnote insert text to fill in;
   they do not open the visual editors. **Highlight, subscript and superscript**
-  write `<mark>`, `<sub>` and `<sup>` tags.
+  write `<mark>`, `<sub>` and `<sup>` tags. **Text color** writes a `<span>`.
 - **Everything else is grayed out** in the toolbar and the macOS menu, and its
-  shortcut says it is not available: underline, text color, term list, equation,
+  shortcut says it is not available: underline, term list, equation,
   table, quote and code editors, citations, bibliography, outline, Edit at Cursor, snippets, the Markdown-to-Typst commands,
   and HTML and Markdown export. There is no autocomplete or hover help.
 - **Preview and PDF, PNG and SVG export** convert the file to Typst, on US Letter
   paper with 1in margins and Typst's default font. It looks like a typeset
   document, not like a web page or GitHub:
   - **Math** between `$` or `$$` may be in Typst or LaTeX syntax (see below).
-  - **HTML:** `<sub>`, `<sup>`, `<mark>`, `<br>` and `<img>` work (see below).
+  - **HTML:** `<sub>`, `<sup>`, `<mark>`, `<br>`, `<img>` and colored `<span>`s
+    work (see below).
     Other inline tags, such as `<u>`, are ignored and their text kept, so some
     of what TypstView's own Markdown export writes has no effect.
   - Front matter and HTML comments are hidden. Front matter can hold
@@ -146,13 +147,26 @@ par:
 - `<sub>`, `<sup>` and `<mark>` become subscript, superscript and highlight. Each
   needs its closing tag within the same paragraph, heading or table cell, and may
   not cross other formatting; otherwise only its text is shown.
+- `<span style="color: ..">` colors its text, with the same rules about its
+  closing tag. The color may be a CSS name, `#rgb` or `#rrggbb` (with or without
+  opacity), `rgb(..)` or `rgba(..)`; `hsl(..)` and CSS variables are not read.
+  Names mean what they do in CSS: `red` is `#ff0000`, not Typst's softer red. The
+  rest of the style, including `background-color`, is ignored, and a span without
+  a color shows as plain text.
+- The **Text color** button offers Typst's named colors and a custom one, and
+  writes their `#rrggbb` values, so they look like the swatches. With the same
+  text selected, it changes or removes the color; it only rewrites spans that set
+  nothing else. It colors one paragraph at a time, and does not check whether the
+  selection is in code, where the tags would show as text.
+- **GitHub removes `style`**, so colors do not show there. Some other Markdown
+  viewers do the same.
 - `<img>` uses `src`, `alt`, `width` (pixels or `%`) and `height` (pixels). It
   stays in its line. A width larger than the page is reduced to fit, and a height
   in pixels in proportion. Web and `data:` images become links. Other attributes,
   such as `style` and `align`, are ignored.
 - A block of HTML on its own lines is converted if its only tags are these and
-  `<p>`, `<div>` and `<center>`, whose alignment is ignored. Markdown inside such
-  a block may show as written. A block with any other tag, such as `<table>` or
+  `<span>`, `<br>`, `<p>`, `<div>` and `<center>`, whose alignment is ignored.
+  Markdown inside such a block may show as written. A block with any other tag, such as `<table>` or
   `<a>`, appears as code.
 
 ### Math
@@ -294,8 +308,8 @@ tables, figures, footnotes and citations.)
   selection from Markdown* converts text already in the document. An ordinary
   paste is never changed. Footnotes become Typst footnotes when their text is
   included, LaTeX math appears as written (set as code), front matter and HTML
-  comments are left out, and `sub`, `sup`, `mark`, `img` and `br` tags are
-  converted as [in Markdown files](#html). Other inline HTML tags are dropped
+  comments are left out, and `sub`, `sup`, `mark`, `img`, `br` and colored
+  `span` tags are converted as [in Markdown files](#html). Other inline HTML tags are dropped
   (their text stays), and other HTML blocks are kept as code blocks.
 
 ## Visual editors
@@ -472,12 +486,12 @@ hand on each platform.
 
 Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 
-- **Automated:** 58 Rust tests (the math tests download mitex the first time)
+- **Automated:** 60 Rust tests (the math tests download mitex the first time)
   cover compiling and PDF output, PNG, SVG, HTML and
   Markdown export (including math as LaTeX), page file naming, project creation (including `git init`), error positions,
   highlighting, file writing, autocomplete, hover and symbols, reading and
   rewriting every construct (including refusal of those it cannot keep),
-  Markdown conversion and bibliography files. 19 Node tests cover the formatting
+  Markdown conversion and bibliography files. 20 Node tests cover the formatting
   commands, tab names and what is remembered between launches. The dialogs have no automated tests.
 - **Real app (development and packaged `.app`):** launching with a file,
   highlighting, line wrapping, preview rendering including an included file, and
@@ -597,7 +611,7 @@ src/                 frontend: main.ts (app), documents.ts (tabs and session),
                      (autocomplete), insert.ts, forms.ts, dialog.ts, format.ts,
                      export.ts, project.ts
 src-tauri/src/       engine.rs (Typst), ide.rs, constructs.rs (visual editor model),
-                     markdown.rs, front_matter.rs and html_tags.rs (reading Markdown), to_markdown.rs, latex.rs and
+                     markdown.rs, front_matter.rs, html_tags.rs and css_color.rs (reading Markdown), to_markdown.rs, latex.rs and
                      html_rules.rs (export), bibliography.rs, export.rs, project.rs,
                      files.rs, lib.rs, menu.rs
 samples/             a small multi-file example document

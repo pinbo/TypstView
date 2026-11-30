@@ -5,7 +5,7 @@
 //! Typst and LaTeX math by the mitex package. When pasting, math comes through
 //! as literal text, set as code, since its syntax is anyone's guess and a Typst
 //! document should not come to depend on a package. Of HTML, the tags `sub`,
-//! `sup`, `mark`, `img` and `br` are converted. Other things without a Typst counterpart are kept as text or as a raw
+//! `sup`, `mark`, `img` and `br`, and the color of a `span`, are converted. Other things without a Typst counterpart are kept as text or as a raw
 //! block. Other inline HTML tags
 //! are dropped, keeping the text between them.
 
@@ -16,6 +16,7 @@ use pulldown_cmark::{
 };
 
 use crate::constructs::{string_literal, write_raw};
+use crate::css_color;
 use crate::html_tags::{self, Piece};
 
 /// Escape text so Typst shows it literally. `line_start` says whether it
@@ -49,14 +50,24 @@ fn escape(text: &str, line_start: bool) -> String {
     out
 }
 
+/// An HTML tag that has been opened.
+struct Opened {
+    /// The tag's name.
+    tag: &'static str,
+    /// The Typst call it stands for, such as `sub`. A `span` that sets no
+    /// color stands for none, but must still be matched with its end.
+    call: Option<String>,
+    /// Where in `out` its contents begin.
+    start: usize,
+}
+
 #[derive(Default)]
 struct Frame {
     out: String,
     /// What to do with the next text, after something that could merge with it.
     after: After,
-    /// HTML tags waiting to be closed: the Typst function each stands for, and
-    /// where in `out` its contents begin.
-    opened: Vec<(&'static str, usize)>,
+    /// HTML tags waiting to be closed.
+    opened: Vec<Opened>,
 }
 
 #[derive(Default)]
@@ -120,41 +131,58 @@ impl Frame {
         }
     }
 
-    fn open_tag(&mut self, function: &'static str) {
-        self.seal();
-        self.opened.push((function, self.out.len()));
+    fn open_tag(&mut self, tag: &'static str, call: Option<String>) {
+        if call.is_some() {
+            self.seal();
+        }
+        self.opened.push(Opened {
+            tag,
+            call,
+            start: self.out.len(),
+        });
     }
 
     /// Wrap what has been written since the matching tag. A closing tag with no
     /// opening one is dropped, as is an opening tag never closed.
-    fn close_tag(&mut self, function: &str) {
-        let Some(index) = self.opened.iter().rposition(|(f, _)| *f == function) else {
+    fn close_tag(&mut self, tag: &str) {
+        let Some(index) = self.opened.iter().rposition(|o| o.tag == tag) else {
             return;
         };
-        let (function, start) = self.opened[index];
+        let Opened { call, start, .. } = self.opened.swap_remove(index);
         self.opened.truncate(index);
+        let Some(call) = call else {
+            return;
+        };
         // The bracket that follows ends whatever was last written.
         self.after = After::Nothing;
         if self.out.is_char_boundary(start) {
             let inner = self.out.split_off(start);
-            self.call(&format!("#{function}[{inner}]"));
+            self.call(&format!("#{call}[{inner}]"));
         }
     }
 
     /// An HTML tag within a line.
     fn tag(&mut self, tag: &html_tags::Tag) {
-        let function = match tag.name.as_str() {
+        let (name, call) = match tag.name.as_str() {
             "br" => return self.inline(" \\\n"),
             "img" if !tag.closing => return self.image_tag(tag),
-            "sub" => "sub",
-            "sup" => "super",
-            "mark" => "highlight",
+            "sub" => ("sub", Some("sub".to_string())),
+            "sup" => ("sup", Some("super".to_string())),
+            "mark" => ("mark", Some("highlight".to_string())),
+            "span" => {
+                let color = tag
+                    .attributes
+                    .get("style")
+                    .and_then(|style| css_color::text_color(style));
+                let call = color.map(|c| format!("text(fill: rgb({}))", string_literal(&c)));
+                ("span", call)
+            }
             _ => return,
         };
         if tag.closing {
-            self.close_tag(function);
+            self.close_tag(name);
         } else {
-            self.open_tag(function);
+            self.open_tag(name, call);
         }
     }
 
@@ -215,7 +243,9 @@ impl Frame {
     /// A block of HTML made only of tags the converter understands, and the
     /// paragraphs around them. `false` if it holds anything else.
     fn html_block(&mut self, source: &str) -> bool {
-        const KNOWN: [&str; 8] = ["br", "center", "div", "img", "mark", "p", "sub", "sup"];
+        const KNOWN: [&str; 9] = [
+            "br", "center", "div", "img", "mark", "p", "span", "sub", "sup",
+        ];
         let Some(pieces) = html_tags::pieces(source) else {
             return false;
         };
@@ -1156,6 +1186,45 @@ mod tests {
         let typst = to_typst(everything);
         let result = engine().compile(None, typst.clone(), &[]);
         assert!(result.diagnostics.is_empty(), "{:?}\n{typst}", result.diagnostics);
+    }
+
+    #[test]
+    fn colors_the_text_of_spans() {
+        let red = "#text(fill: rgb(\"#ff0000\"))";
+        for (markdown, typst) in [
+            ("a <span style=\"color: red\">b</span> c", format!("a {red}[b] c")),
+            ("<span style='color:#F00'>**b**</span>(x)", format!("{red}[*b*];(x)")),
+            (
+                "<span style=\"color: red\">a <span class=x>b</span> c</span>",
+                format!("{red}[a b c]"),
+            ),
+            (
+                "<span>a <span style=\"color: red\">b</span></span> c",
+                format!("a {red}[b] c"),
+            ),
+            // Without a color, or an end, only the text is left.
+            ("<span style=\"background-color: red\">a</span>", "a".into()),
+            ("<span class=\"x\">~~a~~</span>(b)", "#strike[a];(b)".into()),
+            ("<span style=\"color: red\">a", "a".into()),
+            ("a</span>", "a".into()),
+            // On a line of its own.
+            (
+                "<span style=\"color: red\">\nb\n</span>",
+                format!("{red}[b ]"),
+            ),
+            (
+                "<p>\n<span style=\"color: red\">b</span>\n</p>",
+                format!("{red}[b]"),
+            ),
+        ] {
+            assert_eq!(to_typst(markdown), typst, "{markdown:?}");
+        }
+        let everything = "<span style=\"color: rgb(1,2,3)\">H~2~O $x$ [l](u) `c`</span>.y\n\n\
+                          | <span style=\"color: navy\">a</span> | b |\n|-|-|\n\n\
+                          # <span style=\"color: teal\">T</span>\n\n\
+                          <span style=\"color: red\">]] #panic(1) [[</span>";
+        let result = engine().compile(None, to_typst(everything), &[]);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     }
 
     #[test]

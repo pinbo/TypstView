@@ -27,6 +27,7 @@ import {
   MARKDOWN_STYLES,
   MARKDOWN_TAGS,
   setMarkdownHeading,
+  setMarkdownTextColor,
   toggleMarkdownList,
   toggleMarkdownQuote,
   toggleMarkdownStyle,
@@ -248,8 +249,13 @@ export function insertCommands(host: Host) {
   let customColor = "#d6336c";
 
   async function textColor() {
-    const { from } = view().state.selection.main;
-    const mode = await backend.modeAt(host.editor().text, from);
+    const { from, to } = view().state.selection.main;
+    const markdown = host.isMarkdown();
+    // A `span` has to end in the paragraph it starts in.
+    if (markdown && /\n[ \t]*\n/.test(view().state.sliceDoc(from, to).trim())) {
+      return host.notify("Color one paragraph at a time.", true);
+    }
+    const mode = markdown ? "markup" : await backend.modeAt(host.editor().text, from);
     if (mode !== "markup") {
       return host.notify(
         mode === "math"
@@ -261,10 +267,11 @@ export function insertCommands(host: Host) {
     let dialog: DialogHandle;
     const apply = (color: string | null) => {
       dialog.close();
-      run((s) => setTextColor(s, color));
+      run((s) => (markdown ? setMarkdownTextColor(s, color) : setTextColor(s, color)));
     };
     const swatches = TEXT_COLORS.map(([name, value]) => {
-      const swatch = button("", () => apply(name), name);
+      // CSS has some of Typst's names, in other shades, so Markdown gets the value.
+      const swatch = button("", () => apply(markdown ? value : name), name);
       swatch.style.background = value;
       swatch.setAttribute("aria-label", name);
       return swatch;
@@ -277,7 +284,9 @@ export function insertCommands(host: Host) {
         el("div", { className: "swatches" }, swatches),
         el("div", { className: "custom-color" }, [
           el("label", {}, ["Custom ", custom]),
-          button("Use custom color", () => apply(`rgb("${customColor}")`)),
+          button("Use custom color", () =>
+            apply(markdown ? customColor : `rgb("${customColor}")`),
+          ),
         ]),
         button("Remove color", () => apply(null)),
       ],
@@ -544,6 +553,7 @@ export function insertCommands(host: Host) {
   // In a Markdown file the same commands write Markdown, where it has a way.
   const markdownActions: Record<string, () => void> = {
     symbols: actions.symbols,
+    "text-color": actions["text-color"],
     comment: actions.comment,
     // The same fences work in both.
     "code-block": actions["code-block"],

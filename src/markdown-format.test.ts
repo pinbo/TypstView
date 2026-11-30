@@ -6,6 +6,7 @@ import {
   insertMarkdownFootnote,
   insertMarkdownLink,
   setMarkdownHeading,
+  setMarkdownTextColor,
   toggleMarkdownList,
   toggleMarkdownQuote,
   toggleMarkdownStyle,
@@ -66,6 +67,28 @@ test("highlight, subscript and superscript toggle HTML tags", () => {
   );
 });
 
+test("text color wraps in a span, changes and comes off", () => {
+  const color = (value: string | null) => (s: EditorState) => setMarkdownTextColor(s, value);
+  const red = '<span style="color: #ff4136">';
+  assert.equal(apply(color("#ff4136"), "a |word| b"), `a ${red}|word|</span> b`);
+  assert.equal(apply(color("#ff4136"), "a| word |b"), `a ${red}|word|</span> b`);
+  assert.equal(
+    apply(color("#0074d9"), `a ${red}|word|</span> b`),
+    'a <span style="color: #0074d9">|word|</span> b',
+  );
+  assert.equal(apply(color(null), `a ${red}|word|</span> b`), "a |word| b");
+  assert.equal(apply(color(null), `a |${red}word</span>| b`), "a |word| b");
+  // Spans written by hand, with a color name, are recognized too.
+  assert.equal(apply(color(null), '<span style="color:red;">|x|</span>'), "|x|");
+  assert.equal(apply(color(null), "no |color| here"), "no |color| here");
+  assert.equal(apply(color("#ff4136"), "x|"), `x${red}|</span>`);
+  // A span that does more is left alone, and so are two selected together.
+  const styled = '<span style="color: red; font-weight: bold">';
+  assert.equal(apply(color(null), `${styled}|x|</span>`), `${styled}|x|</span>`);
+  const two = `${red}a</span> ${red}b</span>`;
+  assert.equal(apply(color("#ff4136"), `|${two}|`), `${red}|${two}|</span>`);
+});
+
 test("markdown headings, lists and quotes", () => {
   assert.equal(apply((s) => setMarkdownHeading(s, 2), "# Ti|tle"), "## Ti|tle");
   assert.equal(apply((s) => setMarkdownHeading(s, 0), "### Ti|tle"), "Ti|tle");
@@ -93,12 +116,12 @@ test("markdown links, images and footnotes", () => {
 test("files are Markdown by name, and some actions are not for them", () => {
   assert.ok(isMarkdown("/a/notes.md") && isMarkdown("C:\\a\\README.MARKDOWN"));
   assert.ok(!isMarkdown("/a/md") && !isMarkdown("/a/x.md.typ") && !isMarkdown(null));
-  for (const action of ["underline", "text-color", "insert-table", "snippet-date", "export-html"]) {
+  for (const action of ["underline", "term-list", "insert-table", "snippet-date", "export-html"]) {
     assert.ok(unavailableInMarkdown(action), action);
   }
   for (const action of [
     "bold", "comment", "insert-link", "symbols", "export", "export-png", "save",
-    "highlight", "subscript", "superscript",
+    "highlight", "subscript", "superscript", "text-color",
   ]) {
     assert.ok(!unavailableInMarkdown(action), action);
   }

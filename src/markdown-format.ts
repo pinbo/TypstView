@@ -156,6 +156,73 @@ export function toggleMarkdownTag(state: EditorState, command: MarkdownTag): Tra
   });
 }
 
+// A `span` that sets nothing but the color, so it is safe to rewrite.
+const SPAN = String.raw`<span style="color:\s*(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+);?">`;
+const SPAN_BEFORE = new RegExp(`${SPAN}$`);
+const SPAN_START = new RegExp(`^${SPAN}`);
+const SPAN_END = "</span>";
+
+/** Whether every `span` that `text` opens or closes is matched within it. */
+function spansBalanced(text: string): boolean {
+  let depth = 0;
+  for (const [token] of text.matchAll(/<\/?span\b[^>]*>/g)) {
+    depth += token[1] === "/" ? -1 : 1;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+/**
+ * Color each selection with `color`, a CSS color such as `#ff4136`, or take its
+ * color away when `color` is null. Recoloring replaces the old color.
+ */
+export function setMarkdownTextColor(state: EditorState, color: string | null): TransactionSpec {
+  const open = color === null ? "" : `<span style="color: ${color}">`;
+
+  return state.changeByRange((range) => {
+    const { from, to } = range;
+    const text = state.sliceDoc(from, to);
+
+    // The span is just outside the selection, or selected with it.
+    const outside = SPAN_BEFORE.exec(state.sliceDoc(Math.max(0, from - 60), from))?.[0];
+    const selected = SPAN_START.exec(text)?.[0];
+    let found: { start: number; end: number; inner: string } | null = null;
+    if (
+      outside &&
+      state.sliceDoc(to, to + SPAN_END.length) === SPAN_END &&
+      spansBalanced(text)
+    ) {
+      found = { start: from - outside.length, end: to + SPAN_END.length, inner: text };
+    } else if (selected && text.endsWith(SPAN_END)) {
+      const inner = text.slice(selected.length, -SPAN_END.length);
+      if (spansBalanced(inner)) found = { start: from, end: to, inner };
+    }
+
+    if (found) {
+      const { start, end, inner } = found;
+      const insert = color === null ? inner : `${open}${inner}${SPAN_END}`;
+      const anchor = start + open.length;
+      return {
+        changes: { from: start, to: end, insert },
+        range: EditorSelection.range(anchor, anchor + inner.length),
+      };
+    }
+    if (color === null) return { range };
+
+    // Leave surrounding spaces outside the tags.
+    const blank = !text.trim();
+    const start = from + (blank ? 0 : text.length - text.trimStart().length);
+    const end = blank ? to : from + text.trimEnd().length;
+    return {
+      changes: [
+        { from: start, insert: open },
+        { from: end, insert: SPAN_END },
+      ],
+      range: EditorSelection.range(start + open.length, end + open.length),
+    };
+  });
+}
+
 /** The lines touched by any selection, each once. */
 function selectedLines(state: EditorState) {
   const lines = new Map<number, ReturnType<EditorState["doc"]["line"]>>();
