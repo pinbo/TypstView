@@ -20,7 +20,7 @@ This is a first version. It has been **run only on macOS (Apple Silicon)**. See
 - Several files open at once, in [tabs](#tabs).
 - New, open, save, save as, drag and drop, and `typstview file.typ` on the command line.
 - New projects with a Git repository (see [Projects](#projects)).
-- Export of the current buffer as PDF, PNG, SVG or HTML (see
+- Export of the current buffer as PDF, PNG, SVG, HTML or Markdown (see
   [Export](#export)).
 - Preview zoom and fit to width.
 - Search and replace in the open file, undo/redo, bracket matching and closing.
@@ -87,11 +87,39 @@ not.
   `name-1.png`, `name-2.png`, … (zero-padded from ten pages), and the app asks
   before replacing any of those.
 - **HTML** is a single page and uses Typst's HTML export, which is **experimental
-  and incomplete**. Page settings are ignored, and some layout is not just
-  ignored but **drops its contents**: for example, text inside `#align(center)[..]`
-  is left out. `#set align(center)` keeps the text. Warnings are shown after the
-  export (hover the status bar message to read all of them); check the result
+  and incomplete**. Page settings are ignored, and drawings such as shapes and
+  lines are left out, along with anything inside them. Warnings are shown after
+  the export (hover the status bar message to read all of them); check the result
   before using it.
+- **Markdown** (see below).
+
+For HTML and Markdown, TypstView keeps what is inside elements that only arrange
+content (`align`, `grid`, `stack`, `columns`, `pad`, `place`, `move`, `rotate`
+and `scale`), without the arrangement. Typst on its own leaves that content out,
+so the `typst` command line can give different HTML.
+
+### Markdown
+
+The output is GitHub-flavored Markdown. It is made from the result of Typst's
+HTML export, so templates, show rules, includes, scripts, numbering, references
+and citations have already been applied. (The
+[inv-cmarker](https://typst.app/universe/package/inv-cmarker) package was
+considered. Its version 0.1.0 converts unprocessed content and drops math,
+tables, figures, footnotes and citations.)
+
+- Headings, emphasis, lists, links, quotes, code, tables, footnotes, the outline
+  and the bibliography become Markdown. Without a `#title()`, top-level headings
+  become `#`.
+- **Math** becomes LaTeX between `$` or `$$`, converted by TypstView from Typst's
+  MathML. Common notation is covered; check unusual layouts. Equation numbers are
+  not written, and some things, such as `overline`, are dropped by Typst.
+- **Images** embedded in the document are saved to a `name_files` folder beside
+  `name.md`. The app asks before replacing a different image there. Old images
+  are not deleted.
+- Underline, highlight, subscript, superscript and link targets use inline HTML.
+- Merged table cells are split. Colours, fonts and layout are lost.
+- Footnotes, `$` math and tables are extensions to Markdown: GitHub supports
+  them, but some other viewers do not.
 
 ## Editing help
 
@@ -290,8 +318,8 @@ hand on each platform.
 
 Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 
-- **Automated:** 36 Rust tests cover compiling and PDF output, PNG, SVG and HTML
-  export, page file naming, project creation (including `git init`), error positions,
+- **Automated:** 44 Rust tests cover compiling and PDF output, PNG, SVG, HTML and
+  Markdown export (including math as LaTeX), page file naming, project creation (including `git init`), error positions,
   highlighting, file writing, autocomplete, hover and symbols, reading and
   rewriting every construct (including refusal of those it cannot keep),
   Markdown conversion and bibliography files. 14 Node tests cover the formatting
@@ -332,6 +360,11 @@ Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
   clicked in the real app window, and the new shortcuts and menu items have not
   been pressed there. Multi-file open and drag and drop are untried with the real
   system.
+- **Markdown export:** besides the automated tests, a temporary self-test in a
+  packaged build exported the sample document and one using many features,
+  including an image, and checked the prompt before replacing a changed image.
+  The output has not been checked in a Markdown viewer or LaTeX renderer, and the
+  menu item and save dialog have not been tried by hand.
 - **Not yet checked by hand in the real app:** native file and message dialogs,
   the macOS menu and shortcuts, the close and quit prompt, drag and drop, saving
   and PDF export through the UI, package download, and installing from the
@@ -358,7 +391,7 @@ Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 - The formatting commands, apart from text color, do not check whether the cursor is in math or code.
 - The whole document is re-highlighted on each change, which may be slow for very
   large files.
-- HTML export is only as complete as Typst's own, which is experimental.
+- HTML and Markdown export depend on Typst's HTML export, which is experimental.
 - No file association: double-clicking a `.typ` file does not open it here.
 
 ## Possible later work
@@ -372,8 +405,7 @@ Features TypstEdit has that this version leaves out:
   file, find in project, outline, recent files and welcome screen,
   a choice of project templates, notebooks, backups.
 - **Git:** the source control panel.
-- **Import and export:** PDF and LyX import; Markdown and "Standard Typst"
-  export; choosing which pages to export.
+- **Import and export:** PDF and LyX import; "Standard Typst" export; choosing which pages to export.
 - **Calculator:** calculator mode and calculations and plots inside documents.
 - **AI:** autocomplete, prompt and rewrite, the chat panel, skills, MCP,
   semantic search, the MCP server and CLI.
@@ -394,7 +426,8 @@ src/                 frontend: main.ts (app), documents.ts (tabs and session),
                      (autocomplete), insert.ts, forms.ts, dialog.ts, format.ts,
                      export.ts, project.ts
 src-tauri/src/       engine.rs (Typst), ide.rs, constructs.rs (visual editor model),
-                     markdown.rs, bibliography.rs, export.rs, project.rs,
+                     markdown.rs (import), to_markdown.rs, latex.rs and
+                     html_rules.rs (export), bibliography.rs, export.rs, project.rs,
                      files.rs, lib.rs, menu.rs
 samples/             a small multi-file example document
 app-icon.svg         icon source; regenerate with `npx tauri icon app-icon.svg`

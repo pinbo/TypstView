@@ -57,12 +57,13 @@ export async function exportAs(kind: ExportKind, host: ExportHost) {
     format = { kind };
   }
 
-  const label = kind.toUpperCase();
+  const [label, extension] =
+    kind === "markdown" ? ["Markdown", "md"] : [kind.toUpperCase(), kind];
   const path = host.documentPath();
   const stem = path ? path.replace(/\.[^.\\/]*$/, "") : "untitled";
   const target = await save({
-    filters: [{ name: label, extensions: [kind] }],
-    defaultPath: `${stem}.${kind}`,
+    filters: [{ name: label, extensions: [extension] }],
+    defaultPath: `${stem}.${extension}`,
   });
   if (!target) return;
 
@@ -90,10 +91,13 @@ export async function exportAs(kind: ExportKind, host: ExportHost) {
     }
     if (outcome.status !== "done") return;
     const { files, warnings } = outcome;
+    const images = files.length - 1;
     const what =
       files.length === 1
         ? baseName(files[0])
-        : `${files.length} files, ${files[0]} to ${files[files.length - 1]}`;
+        : kind === "markdown"
+          ? `${files[0]} and ${images} image${images === 1 ? "" : "s"} in ${files[1].split("/")[0]}`
+          : `${files.length} files, ${files[0]} to ${files[files.length - 1]}`;
     // Typst's HTML export drops page layout, among other things; say so.
     const note = warnings.length
       ? ` with ${warnings.length} warning${warnings.length === 1 ? "" : "s"}: ${warnings

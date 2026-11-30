@@ -39,6 +39,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &item("export-png", "Export PNG…", None)?,
             &item("export-svg", "Export SVG…", None)?,
             &item("export-html", "Export HTML…", None)?,
+            &item("export-markdown", "Export Markdown…", None)?,
             &line()?,
             &item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?,
         ],

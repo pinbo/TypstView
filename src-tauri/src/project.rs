@@ -90,7 +90,7 @@ typst compile main.typ
 
 /// Output of `typst compile` and TypstView's exports of `main.typ`, and files
 /// that operating systems leave behind.
-const GITIGNORE: &str = "/*.pdf\n/main*.png\n/main*.svg\n/main.html\n.DS_Store\nThumbs.db\n";
+const GITIGNORE: &str = "/*.pdf\n/main*.png\n/main*.svg\n/main.html\n/main.md\n/main_files/\n.DS_Store\nThumbs.db\n";
 
 /// A name that is a valid folder name on macOS, Windows and Linux.
 fn check_name(name: &str) -> Result<(), String> {
@@ -206,6 +206,12 @@ mod tests {
         // The title and authors must survive HTML export too.
         let with_author = text.replace("authors: ()", "authors: (\"Ada Example\",)");
         let (html, _) = engine().html(Some(&created.main), with_author.clone()).unwrap();
+        let (markdown, _) = engine()
+            .markdown(Some(&created.main), with_author.clone(), "main_files")
+            .unwrap();
+        for part in ["Ada Example", "Introduction", "Literate Programming"] {
+            assert!(markdown.text.contains(part), "{part}: {}", markdown.text);
+        }
         assert!(html.contains("<h1") && html.contains("Ada Example"), "{html}");
         let output = engine().compile(Some(&created.main), with_author, &[]);
         assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);

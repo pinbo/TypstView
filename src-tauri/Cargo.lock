@@ -6041,6 +6041,7 @@ dependencies = [
 name = "typstview"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "comemo",
  "hayagriva",
  "pulldown-cmark",

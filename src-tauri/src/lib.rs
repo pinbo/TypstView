@@ -3,9 +3,12 @@ pub mod constructs;
 pub mod engine;
 pub mod export;
 mod files;
+mod html_rules;
 pub mod ide;
+mod latex;
 pub mod markdown;
 pub mod project;
+pub mod to_markdown;
 #[cfg(target_os = "macos")]
 mod menu;
 
@@ -68,6 +71,20 @@ async fn export_document(
     format: Format,
     overwrite: bool,
 ) -> Result<Outcome, String> {
+    if matches!(format, Format::Markdown) {
+        let source = path.clone();
+        let folder = export::assets_folder(&target);
+        let result = compiler
+            .run(move |engine| engine.markdown(source.as_deref(), text, &folder))
+            .await?;
+        return match result {
+            Ok((markdown, warnings)) => {
+                let warnings = export::markdown_warnings(warnings, &markdown.notes);
+                export::write_markdown(path.as_deref(), &target, &markdown, overwrite, warnings)
+            }
+            Err(diagnostics) => Ok(Outcome::Failed { diagnostics }),
+        };
+    }
     let source = path.clone();
     let result = compiler
         .run(move |engine| {
@@ -78,6 +95,7 @@ async fn export_document(
                 Format::Html => engine
                     .html(path, text)
                     .map(|(html, warnings)| Ok((vec![html.into_bytes()], warnings))),
+                Format::Markdown => unreachable!("handled above"),
                 Format::Png { .. } | Format::Svg => engine.paged(path, text).map(|document| {
                     export::images(&document, format).map(|pages| (pages, Vec::new()))
                 }),

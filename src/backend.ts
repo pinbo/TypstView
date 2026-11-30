@@ -27,6 +27,7 @@ export type ExportFormat =
   | { kind: "pdf" }
   | { kind: "png"; ppi: number }
   | { kind: "svg" }
+  | { kind: "markdown" }
   | { kind: "html" };
 
 export type ExportOutcome =

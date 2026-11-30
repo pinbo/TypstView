@@ -1,4 +1,5 @@
-//! Exporting pages as images, and writing the exported files.
+//! Exporting pages as images, and writing the exported files, including
+//! Markdown and its images.
 
 use std::path::{Path, PathBuf};
 
@@ -8,6 +9,7 @@ use typst_layout::PagedDocument;
 
 use crate::engine::Diagnostic;
 use crate::files;
+use crate::to_markdown::Markdown;
 
 /// Larger images than this (about 400 MB in memory) are refused.
 const MAX_PIXELS: f64 = 100_000_000.0;
@@ -20,6 +22,7 @@ pub enum Format {
     Png { ppi: f64 },
     Svg,
     Html,
+    Markdown,
 }
 
 #[derive(Debug, Serialize)]
@@ -29,7 +32,8 @@ pub enum Outcome {
         files: Vec<String>,
         warnings: Vec<Diagnostic>,
     },
-    /// Numbered page files that would be replaced. Nothing has been written.
+    /// Other files that would be replaced: numbered pages, or the images of a
+    /// Markdown file. Nothing has been written.
     Exists { files: Vec<String> },
     Failed { diagnostics: Vec<Diagnostic> },
 }
@@ -60,7 +64,9 @@ pub fn images(document: &PagedDocument, format: Format) -> Result<Vec<Vec<u8>>, 
                     .encode_png()
                     .map_err(|e| format!("could not encode the PNG: {e}"))
             }
-            Format::Pdf | Format::Html => Err("this format is not made of page images".into()),
+            Format::Pdf | Format::Html | Format::Markdown => {
+                Err("this format is not made of page images".into())
+            }
         })
         .collect()
 }
@@ -111,6 +117,82 @@ pub fn write(
     })
 }
 
+/// The folder for the images of the Markdown file `target`.
+pub fn assets_folder(target: &Path) -> String {
+    let stem = target.file_stem().unwrap_or_default().to_string_lossy();
+    format!("{stem}_files")
+}
+
+/// Write a Markdown file, with any images in a folder beside it. The save
+/// dialog has confirmed replacing `target`, but replacing a different image
+/// needs `overwrite`.
+pub fn write_markdown(
+    source: Option<&Path>,
+    target: &Path,
+    markdown: &Markdown,
+    overwrite: bool,
+    warnings: Vec<Diagnostic>,
+) -> Result<Outcome, String> {
+    let folder = assets_folder(target);
+    let directory = target.with_file_name(&folder);
+    let assets: Vec<(PathBuf, String, &[u8])> = markdown
+        .assets
+        .iter()
+        .map(|(name, bytes)| {
+            (directory.join(name), format!("{folder}/{name}"), bytes.as_slice())
+        })
+        .collect();
+    if source.is_some_and(|s| s == target || assets.iter().any(|(path, ..)| path == s)) {
+        return Err("refusing to overwrite the source document".into());
+    }
+    if !overwrite {
+        let replaced: Vec<String> = assets
+            .iter()
+            .filter(|(path, _, bytes)| {
+                path.exists() && !std::fs::read(path).is_ok_and(|old| old == *bytes)
+            })
+            .map(|(_, name, _)| name.clone())
+            .collect();
+        if !replaced.is_empty() {
+            return Ok(Outcome::Exists { files: replaced });
+        }
+    }
+    if !assets.is_empty() {
+        std::fs::create_dir_all(&directory)
+            .map_err(|e| format!("{}: {e}", directory.display()))?;
+    }
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let mut files = vec![name.into_owned()];
+    // The images first, so the Markdown never points at nothing.
+    for (path, name, bytes) in assets {
+        files::write_atomic(&path, bytes)?;
+        files.push(name);
+    }
+    files::write_atomic(target, markdown.text.as_bytes())?;
+    Ok(Outcome::Done { files, warnings })
+}
+
+/// Typst's warnings about its HTML export, as they apply to Markdown, followed
+/// by what the Markdown conversion left out.
+pub fn markdown_warnings(warnings: Vec<Diagnostic>, notes: &[String]) -> Vec<Diagnostic> {
+    warnings
+        .into_iter()
+        // Said of every export, and of page layout, which Markdown never has.
+        .filter(|w| {
+            !w.message.starts_with("html export is under active development")
+                && !w.message.starts_with("page set rule was ignored")
+        })
+        .map(|mut w| {
+            w.message = w
+                .message
+                .replace("HTML export", "Markdown export")
+                .replace("MathML export", "Markdown export");
+            w
+        })
+        .chain(notes.iter().map(|note| Diagnostic::warning(note.clone())))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +225,32 @@ mod tests {
         // The experimental `html` module exists only during HTML export.
         assert!(engine.paged(None, "#html.div[x]".into()).is_err());
         assert!(engine.html(None, "#html.div[x]".into()).is_ok());
+    }
+
+    #[test]
+    fn writes_markdown_and_asks_before_replacing_other_images() {
+        let dir = std::env::temp_dir().join(format!("typstview-markdown-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a_files")).unwrap();
+        let target = dir.join("a.md");
+        let image = dir.join("a_files/image-1.png");
+        std::fs::write(&image, "mine").unwrap();
+        let markdown = Markdown {
+            text: "text".into(),
+            assets: vec![("image-1.png".into(), b"new".to_vec())],
+            notes: Vec::new(),
+        };
+        let outcome = write_markdown(None, &target, &markdown, false, Vec::new()).unwrap();
+        assert!(
+            matches!(outcome, Outcome::Exists { ref files } if files == &["a_files/image-1.png"])
+        );
+        assert!(!target.exists());
+        write_markdown(None, &target, &markdown, true, Vec::new()).unwrap();
+        assert_eq!(std::fs::read(&image).unwrap(), b"new");
+        // Exporting again with the same images asks nothing.
+        let outcome = write_markdown(None, &target, &markdown, false, Vec::new()).unwrap();
+        assert!(matches!(outcome, Outcome::Done { ref files, .. } if files.len() == 2));
+        assert!(write_markdown(Some(&target), &target, &markdown, true, Vec::new()).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

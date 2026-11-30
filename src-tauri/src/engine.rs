@@ -8,6 +8,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
+use crate::to_markdown::{self, Markdown};
 use serde::Serialize;
 use typst::diag::{FileError, FileResult, Severity, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Duration, Output};
@@ -104,6 +105,22 @@ pub struct Diagnostic {
     /// UTF-16 offsets (what the editor uses); only set for the open document.
     pub from: Option<usize>,
     pub to: Option<usize>,
+}
+
+impl Diagnostic {
+    /// A warning that does not point at any source.
+    pub(crate) fn warning(message: String) -> Self {
+        Self {
+            severity: "warning",
+            message,
+            hints: Vec::new(),
+            file: None,
+            line: None,
+            column: None,
+            from: None,
+            to: None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -249,19 +266,7 @@ impl Engine {
         path: Option<&Path>,
         text: String,
     ) -> Result<(String, Vec<Diagnostic>), Vec<Diagnostic>> {
-        self.set_document(path, text);
-        let mut library = self.html_library.take().unwrap_or_else(|| {
-            let features = [Feature::Html].into_iter().collect();
-            LazyHash::new(Library::builder().with_features(features).build())
-        });
-        std::mem::swap(&mut self.library, &mut library);
-        let (document, mut diagnostics) = self.run::<typst_html::HtmlDocument>();
-        std::mem::swap(&mut self.library, &mut library);
-        self.html_library = Some(library);
-
-        let Some(document) = document else {
-            return Err(diagnostics);
-        };
+        let (document, mut diagnostics) = self.html_document(path, text)?;
         let options = typst_html::HtmlOptions { pretty: true };
         match typst_html::html(&document, &options) {
             Ok(html) => Ok((html, diagnostics)),
@@ -269,6 +274,41 @@ impl Engine {
                 diagnostics.extend(errors.iter().map(|d| self.convert(d)));
                 Err(diagnostics)
             }
+        }
+    }
+
+    /// The document as Markdown, with any warnings.
+    pub fn markdown(
+        &mut self,
+        path: Option<&Path>,
+        text: String,
+        assets_folder: &str,
+    ) -> Result<(Markdown, Vec<Diagnostic>), Vec<Diagnostic>> {
+        let (document, warnings) = self.html_document(path, text)?;
+        Ok((to_markdown::convert(&document, assets_folder), warnings))
+    }
+
+    /// The document as a tree of HTML elements, with any warnings.
+    pub(crate) fn html_document(
+        &mut self,
+        path: Option<&Path>,
+        text: String,
+    ) -> Result<(typst_html::HtmlDocument, Vec<Diagnostic>), Vec<Diagnostic>> {
+        self.set_document(path, text);
+        let mut library = self.html_library.take().unwrap_or_else(|| {
+            let features = [Feature::Html].into_iter().collect();
+            let mut library = Library::builder().with_features(features).build();
+            crate::html_rules::keep_layout_contents(&mut library.rules);
+            LazyHash::new(library)
+        });
+        std::mem::swap(&mut self.library, &mut library);
+        let (document, diagnostics) = self.run::<typst_html::HtmlDocument>();
+        std::mem::swap(&mut self.library, &mut library);
+        self.html_library = Some(library);
+
+        match document {
+            Some(document) => Ok((document, diagnostics)),
+            None => Err(diagnostics),
         }
     }
 

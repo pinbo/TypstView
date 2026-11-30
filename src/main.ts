@@ -592,6 +592,7 @@ const actions: Record<string, () => void> = {
   export: () => void exclusive(() => exportDocument("pdf")),
   "export-png": () => void exclusive(() => exportDocument("png")),
   "export-svg": () => void exclusive(() => exportDocument("svg")),
+  "export-markdown": () => void exclusive(() => exportDocument("markdown")),
   "export-html": () => void exclusive(() => exportDocument("html")),
   close: () => void appWindow.close(),
   "close-tab": () => requestClose(active),
