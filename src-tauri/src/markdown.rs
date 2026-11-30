@@ -1,8 +1,11 @@
-//! Converting pasted Markdown into Typst markup.
+//! Converting Markdown into Typst markup, for pasting and for previewing and
+//! exporting Markdown files.
 //!
-//! LaTeX math and Markdown footnotes are not interpreted; they come through as
-//! literal text. Anything without a Typst counterpart is kept as text or as a
-//! raw block, so no content silently disappears.
+//! LaTeX math is not interpreted; it comes through as literal text, set as
+//! code. Other things without a Typst counterpart are kept as text or as a raw
+//! block. Inline HTML tags are dropped, keeping the text between them.
+
+use std::collections::HashMap;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
@@ -128,9 +131,93 @@ struct Table {
     cells: Vec<String>,
 }
 
+/// Markdown has no page; this is the one a Markdown file is previewed and
+/// exported on.
+const PAGE: &str = "#set page(paper: \"us-letter\", margin: 1in)\n\n";
+
+/// A whole Markdown file as a Typst document.
+pub fn to_document(markdown: &str) -> String {
+    format!("{PAGE}{}\n", to_typst(markdown))
+}
+
+#[derive(Default)]
+struct Footnotes {
+    /// Labels in the order first referred to. The N-th is marked in the output
+    /// by N between two NUL characters until its definition has been read.
+    names: Vec<String>,
+    definitions: HashMap<String, String>,
+}
+
+impl Footnotes {
+    fn marker(&mut self, name: &str) -> String {
+        let index = self.names.iter().position(|n| n == name).unwrap_or_else(|| {
+            self.names.push(name.to_string());
+            self.names.len() - 1
+        });
+        format!("\0{index}\0")
+    }
+
+    /// Put each footnote's text where it is first referred to. Later
+    /// references point back to it.
+    fn place(&self, mut text: String) -> String {
+        let mut placed = vec![false; self.names.len()];
+        // A footnote may itself refer to footnotes, so look again after each.
+        while let Some(start) = text.find('\0') {
+            let Some(length) = text[start + 1..].find('\0') else {
+                break;
+            };
+            let end = start + length + 2;
+            let Ok(index) = text[start + 1..end - 1].parse::<usize>() else {
+                break;
+            };
+            let call = if std::mem::replace(&mut placed[index], true) {
+                format!("#footnote(<markdown-note-{index}>)")
+            } else {
+                let name = &self.names[index];
+                let body = self.definitions.get(name).map_or("", String::as_str);
+                // A label is only needed if something points back.
+                let label = if text.matches(&text[start..end]).count() > 1 {
+                    format!("<markdown-note-{index}>")
+                } else {
+                    String::new()
+                };
+                format!("#footnote[{body}]{label}")
+            };
+            text.replace_range(start..end, &call);
+        }
+        text
+    }
+}
+
+/// Undo `%20` and the like, which Markdown paths use and file names do not.
+fn percent_decode(url: &str) -> String {
+    let bytes = url.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let code = (bytes[i] == b'%')
+            .then(|| url.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        out.push(code.unwrap_or(bytes[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8(out).unwrap_or_else(|_| url.to_string())
+}
+
 pub fn to_typst(markdown: &str) -> String {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_MATH
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    // The NUL character marks footnotes, and has no place in a document.
+    let markdown = markdown.replace('\0', "");
+    let mut footnotes = Footnotes::default();
+    // Names of the footnote definitions being read.
+    let mut defining: Vec<String> = Vec::new();
+    let mut metadata = false;
     let mut stack = vec![Frame::default()];
     let mut lists: Vec<List> = Vec::new();
     let mut table = Table::default();
@@ -141,7 +228,19 @@ pub fn to_typst(markdown: &str) -> String {
     // Plain text of the image being read, for its alternative text.
     let mut alt: Option<String> = None;
 
-    for event in Parser::new_ext(markdown, options) {
+    for event in Parser::new_ext(&markdown, options) {
+        // Front matter describes the file; it is not part of the text.
+        match &event {
+            Event::Start(Tag::MetadataBlock(_)) => metadata = true,
+            Event::End(TagEnd::MetadataBlock(_)) => {
+                metadata = false;
+                continue;
+            }
+            _ => {}
+        }
+        if metadata {
+            continue;
+        }
         let top = stack.last_mut().expect("the root frame stays");
         match event {
             Event::Start(tag) => {
@@ -168,6 +267,7 @@ pub fn to_typst(markdown: &str) -> String {
                         targets.push(lang);
                         code = Some(String::new());
                     }
+                    Tag::FootnoteDefinition(name) => defining.push(name.to_string()),
                     Tag::Link { dest_url, .. } => targets.push(dest_url.to_string()),
                     Tag::Image { dest_url, .. } => {
                         targets.push(dest_url.to_string());
@@ -185,6 +285,13 @@ pub fn to_typst(markdown: &str) -> String {
                     TagEnd::Paragraph => top.block(inner.trim_end()),
                     TagEnd::Heading(level) => {
                         top.block(&format!("{} {inner}", "=".repeat(level as usize)))
+                    }
+                    TagEnd::FootnoteDefinition => {
+                        if let Some(name) = defining.pop() {
+                            footnotes
+                                .definitions
+                                .insert(name, inner.trim().to_string());
+                        }
                     }
                     TagEnd::Strong => top.emphasis(&inner, '*', "strong"),
                     TagEnd::Emphasis => top.emphasis(&inner, '_', "emph"),
@@ -228,11 +335,12 @@ pub fn to_typst(markdown: &str) -> String {
                             };
                             top.call(&format!("#link({})[{label}]", string_literal(&url)));
                         } else if text.is_empty() {
-                            top.call(&format!("#image({})", string_literal(&url)));
+                            let file = percent_decode(&url);
+                            top.call(&format!("#image({})", string_literal(&file)));
                         } else {
                             top.call(&format!(
                                 "#image({}, alt: {})",
-                                string_literal(&url),
+                                string_literal(&percent_decode(&url)),
                                 string_literal(&text)
                             ));
                         }
@@ -340,11 +448,24 @@ pub fn to_typst(markdown: &str) -> String {
                 }
             }
             Event::TaskListMarker(done) => top.inline(if done { "☒ " } else { "☐ " }),
-            Event::InlineMath(text) | Event::DisplayMath(text) => top.inline(&escape(&text, false)),
-            Event::FootnoteReference(name) => top.inline(&escape(&format!("[^{name}]"), false)),
+            Event::InlineMath(text) => {
+                top.call(&format!("#raw({})", string_literal(&format!("${text}$"))));
+            }
+            Event::DisplayMath(text) => top.call(&format!(
+                "#raw(block: true, lang: \"latex\", {})",
+                string_literal(&format!("$${text}$$"))
+            )),
+            Event::FootnoteReference(name) => {
+                let marker = footnotes.marker(&name);
+                top.call(&marker);
+            }
         }
     }
-    stack.pop().map(|f| f.out.trim_end().to_string()).unwrap_or_default()
+    let text = stack
+        .pop()
+        .map(|f| f.out.trim_end().to_string())
+        .unwrap_or_default();
+    footnotes.place(text)
 }
 
 #[cfg(test)]
@@ -391,6 +512,28 @@ mod tests {
         assert_eq!(to_typst("~~a~~(b)"), "#strike[a];(b)");
         assert_eq!(to_typst("~~a~~.then"), "#strike[a];.then");
         assert_eq!(to_typst("~~a~~. Then"), "#strike[a]. Then");
+    }
+
+    #[test]
+    fn handles_what_markdown_files_hold() {
+        let markdown = "---\ntitle: skipped\n---\n\n\
+                        A[^1] B[^long] again[^1] undefined[^no].\n\n\
+                        Cost $x_1 * y_2$ here.\n\n$$\n\\sum_i a_i\n$$\n\n![p](my%20pic.png)\n\n\
+                        [^1]: First *note*.\n\n[^long]: Refers on[^2].\n\n[^2]: Nested.\n";
+        let typst = to_typst(markdown);
+        for expected in [
+            "A#footnote[First _note_.]<markdown-note-0> B#footnote[Refers on#footnote[Nested.].] \
+             again#footnote(<markdown-note-0>) undefined\\[^no\\].",
+            "#raw(\"$x_1 * y_2$\")",
+            "#raw(block: true, lang: \"latex\", ",
+            "#image(\"my pic.png\", alt: \"p\")",
+        ] {
+            assert!(typst.contains(expected), "missing {expected:?} in:\n{typst}");
+        }
+        assert!(!typst.contains("skipped") && !typst.contains('\0'), "{typst}");
+        let without_image = typst.replace("#image(\"my pic.png\", alt: \"p\")", "");
+        let result = engine().compile(None, without_image.clone(), &[]);
+        assert!(result.diagnostics.is_empty(), "{:?}\n{without_image}", result.diagnostics);
     }
 
     #[test]

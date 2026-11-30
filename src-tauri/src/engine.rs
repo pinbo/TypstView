@@ -8,6 +8,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
+use crate::markdown;
 use crate::to_markdown::{self, Markdown};
 use serde::Serialize;
 use typst::diag::{FileError, FileResult, Severity, SourceDiagnostic};
@@ -89,6 +90,13 @@ impl World for Engine {
     fn today(&self, offset: Option<Duration>) -> Option<Datetime> {
         self.time.today(offset)
     }
+}
+
+/// Whether a file is Markdown, going by its name.
+pub fn is_markdown(path: Option<&Path>) -> bool {
+    path.and_then(Path::extension).is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
+    })
 }
 
 /// One compile error or warning, ready for display.
@@ -213,9 +221,8 @@ impl Engine {
         text: String,
         known: &[String],
     ) -> CompileOutput {
-        self.set_document(path, text);
-        let (document, diagnostics) = self.run::<PagedDocument>();
-        let pages = document.as_ref().map(|document| {
+        let (document, diagnostics) = self.compile_paged(path, text);
+        let pages =document.as_ref().map(|document| {
             let options = typst_svg::SvgOptions::default();
             document
                 .pages()
@@ -246,9 +253,29 @@ impl Engine {
         path: Option<&Path>,
         text: String,
     ) -> Result<PagedDocument, Vec<Diagnostic>> {
-        self.set_document(path, text);
-        let (document, diagnostics) = self.run();
+        let (document, diagnostics) = self.compile_paged(path, text);
         document.ok_or(diagnostics)
+    }
+
+    /// Lay out the open file: Typst as it is, and Markdown converted to Typst.
+    fn compile_paged(
+        &mut self,
+        path: Option<&Path>,
+        text: String,
+    ) -> (Option<PagedDocument>, Vec<Diagnostic>) {
+        if !is_markdown(path) {
+            self.set_document(path, text);
+            return self.run();
+        }
+        self.set_document(path, markdown::to_document(&text));
+        let (document, mut diagnostics) = self.run();
+        // Positions would refer to the converted text, which nobody sees.
+        for d in &mut diagnostics {
+            if d.file.is_none() {
+                (d.line, d.column, d.from, d.to) = (None, None, None, None);
+            }
+        }
+        (document, diagnostics)
     }
 
     /// Compile to PDF bytes, or return the errors that prevented it.
@@ -294,6 +321,13 @@ impl Engine {
         path: Option<&Path>,
         text: String,
     ) -> Result<(typst_html::HtmlDocument, Vec<Diagnostic>), Vec<Diagnostic>> {
+        if is_markdown(path) {
+            let mut refused = Diagnostic::warning(
+                "HTML and Markdown export are not available for Markdown files".into(),
+            );
+            refused.severity = "error";
+            return Err(vec![refused]);
+        }
         self.set_document(path, text);
         let mut library = self.html_library.take().unwrap_or_else(|| {
             let features = [Feature::Html].into_iter().collect();

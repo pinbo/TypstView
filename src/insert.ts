@@ -20,11 +20,24 @@ import {
   wrapBlock,
   type StyleName,
 } from "./format";
+import { unavailableInMarkdown } from "./documents";
+import {
+  insertMarkdownFootnote,
+  insertMarkdownLink,
+  MARKDOWN_STYLES,
+  setMarkdownHeading,
+  toggleMarkdownList,
+  toggleMarkdownQuote,
+  toggleMarkdownStyle,
+  type MarkdownStyle,
+} from "./markdown-format";
 import { blank, formFor, TITLES, type FormContext } from "./forms";
 
 export interface Host {
   editor: () => Editor;
   documentPath: () => string | null;
+  /** Whether the file being edited is Markdown rather than Typst. */
+  isMarkdown: () => boolean;
   notify: (text: string, isError?: boolean) => void;
   /** Files used by the document changed on disk. */
   recompile: () => void;
@@ -277,7 +290,9 @@ export function insertCommands(host: Host) {
     symbolList ??= await backend.symbols();
     const all = symbolList;
     const { from, to } = view().state.selection.main;
-    const mode = await backend.modeAt(host.editor().text, from);
+    // Markdown takes the character itself.
+    const markdown = host.isMarkdown();
+    const mode = markdown ? "markup" : await backend.modeAt(host.editor().text, from);
     const search = input("", "Search by name, such as arrow or alpha");
     const results = el("div", { className: "symbol-grid" });
     const status = el("p", { className: "hint" });
@@ -285,7 +300,7 @@ export function insertCommands(host: Host) {
 
     const insert = (entry: SymbolEntry) => {
       const { doc } = view().state;
-      const text = symbolText(
+      const text = markdown ? entry.value : symbolText(
         entry.name,
         mode,
         doc.sliceString(Math.max(0, from - 1), from),
@@ -521,6 +536,34 @@ export function insertCommands(host: Host) {
   }
   for (const [name, [, template]] of Object.entries(SNIPPETS)) {
     actions[`snippet-${name}`] = () => insertSnippet(template);
+  }
+
+  // In a Markdown file the same commands write Markdown, where it has a way.
+  const markdownActions: Record<string, () => void> = {
+    symbols: actions.symbols,
+    comment: actions.comment,
+    // The same fences work in both.
+    "code-block": actions["code-block"],
+    "bullet-list": () => run((s) => toggleMarkdownList(s, "bullet")),
+    "numbered-list": () => run((s) => toggleMarkdownList(s, "numbered")),
+    "quote-block": () => run(toggleMarkdownQuote),
+    "insert-link": () => run((s) => insertMarkdownLink(s, false)),
+    "insert-figure": () => run((s) => insertMarkdownLink(s, true)),
+    "insert-footnote": () => run(insertMarkdownFootnote),
+  };
+  for (const name of Object.keys(MARKDOWN_STYLES) as MarkdownStyle[]) {
+    markdownActions[name] = () => run((s) => toggleMarkdownStyle(s, name));
+  }
+  for (const level of [0, 1, 2, 3, 4]) {
+    markdownActions[`heading-${level}`] = () => run((s) => setMarkdownHeading(s, level));
+  }
+  // Toolbar, menu and shortcuts all come through here.
+  for (const [name, typst] of Object.entries(actions)) {
+    actions[name] = () => {
+      if (!host.isMarkdown()) return typst();
+      if (unavailableInMarkdown(name)) return host.notify("Not available in Markdown files");
+      markdownActions[name]?.();
+    };
   }
 
   const shortcuts: Record<string, string> = {

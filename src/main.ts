@@ -12,12 +12,15 @@ import {
   buildSession,
   type DocumentState,
   fromDisk,
+  isMarkdown,
   type Named,
   nameOf,
   nextUntitled,
   parseSession,
   tabLabels,
   toDisk,
+  TYPST_ONLY_ACTIONS,
+  unavailableInMarkdown,
 } from "./documents";
 import { Editor, type EditorSnapshot } from "./editor";
 import { exportAs, type ExportKind } from "./export";
@@ -139,12 +142,14 @@ let wrap = settings.get("wrap") !== "off";
 const insert = insertCommands({
   editor: () => editor,
   documentPath,
+  isMarkdown: () => isMarkdown(documentPath()),
   notify: (text, isError) => notify(text, isError),
   recompile: () => requestCompile(),
 });
 
 const editor: Editor = new Editor($("editor"), wrap, {
-  extensions: [typstAssist(documentPath), Prec.high(keymap.of(insert.keymap))],
+  extensions: [Prec.high(keymap.of(insert.keymap))],
+  typstExtensions: [typstAssist(documentPath)],
   onChange: () => {
     updateTitle();
     requestHighlight();
@@ -163,6 +168,8 @@ const preview = new Preview($("preview"), $("pages"), (label) => {
 let highlightClasses: string[] = [];
 
 const requestHighlight = coalesce(async () => {
+  // Markdown is highlighted by the editor itself.
+  if (isMarkdown(documentPath())) return;
   const doc = editor.view.state.doc;
   const spans = await backend.highlight(doc.toString());
   // If the text moved on, a newer run is already queued.
@@ -294,7 +301,7 @@ const requestSession = coalesce(async () => writeSession(), 500);
 function display(tab: Tab) {
   active = tab;
   generation++;
-  editor.show(tab.editor);
+  editor.show(tab.editor, isMarkdown(tab.state.path));
   preview.attach(tab.preview);
   tab.preview = null;
   problemList.replaceChildren();
@@ -304,6 +311,7 @@ function display(tab: Tab) {
   $("page-count").textContent = "";
   shownTitle = "";
   updateTitle();
+  showAvailable();
   writeSession();
   requestHighlight();
   requestCompile();
@@ -396,6 +404,8 @@ async function confirmDiscard(): Promise<boolean> {
   return answer === buttons.no || answer === "No";
 }
 
+const MARKDOWN_FILTER = { name: "Markdown", extensions: ["md", "markdown"] };
+
 const TYPST_FILTERS = [
   { name: "Typst", extensions: ["typ"] },
   { name: "Text files", extensions: ["typ", "txt", "md", "bib", "yml", "yaml", "toml", "json", "csv"] },
@@ -453,7 +463,8 @@ async function saveDocument(): Promise<boolean> {
 
 async function saveDocumentAs(): Promise<boolean> {
   const path = await save({
-    filters: TYPST_FILTERS,
+    // The first filter decides the extension a bare name gets.
+    filters: isMarkdown(documentPath()) ? [MARKDOWN_FILTER, ...TYPST_FILTERS] : TYPST_FILTERS,
     defaultPath: active.state.path ?? "untitled.typ",
   });
   return path ? writeTo(path) : false;
@@ -479,12 +490,18 @@ async function writeTo(path: string): Promise<boolean> {
     return false;
   }
   const moved = tab.path !== path;
+  const wasMarkdown = isMarkdown(tab.path);
   Object.assign(tab.state, { path, savedText: text, diskText: raw });
   Object.assign(tab, { path, untitled: 0 });
   shownTitle = "";
   updateTitle();
   writeSession();
   notify(`Saved ${baseName(path)}`);
+  if (wasMarkdown !== isMarkdown(path)) {
+    editor.setMarkdown(isMarkdown(path));
+    showAvailable();
+    requestHighlight();
+  }
   if (moved) {
     // Relative includes and images now resolve against the new folder.
     generation++;
@@ -565,6 +582,33 @@ $("divider").addEventListener("pointerdown", (down) => {
   divider.addEventListener("lostpointercapture", stop, { once: true });
 });
 
+// ---------------------------------------------------------------- Availability
+
+let shownMarkdown: boolean | null = null;
+
+/** Gray out what the front tab's kind of file cannot do. */
+function showAvailable() {
+  const markdown = isMarkdown(documentPath());
+  if (markdown === shownMarkdown) return;
+  shownMarkdown = markdown;
+  const disabled: string[] = [];
+  const controls = document.querySelectorAll<HTMLButtonElement | HTMLOptionElement>(
+    "button[data-action], select.menu option[value]",
+  );
+  for (const control of controls) {
+    const action = control.dataset.action ?? control.value;
+    const off = markdown && unavailableInMarkdown(action);
+    control.disabled = off;
+    control.dataset.title ??= control.title;
+    control.title = off ? "Not available in Markdown files" : control.dataset.title;
+    if (off) disabled.push(action);
+  }
+  // The macOS menu bar has the same commands.
+  backend.setMenuDisabled(markdown ? [...TYPST_ONLY_ACTIONS, ...disabled] : []).catch((error) => {
+    notify(`Could not update the menus: ${error}`, true);
+  });
+}
+
 // ---------------------------------------------------------------- Commands
 
 let busy = false;
@@ -610,6 +654,9 @@ const actions: Record<string, () => void> = {
 /** While a window is open, only closing the app is allowed through. */
 function perform(action: string) {
   if (action !== "close" && isDialogOpen()) return;
+  if (isMarkdown(documentPath()) && unavailableInMarkdown(action)) {
+    return notify("Not available in Markdown files");
+  }
   actions[action]?.();
 }
 

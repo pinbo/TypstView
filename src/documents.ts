@@ -71,6 +71,39 @@ export function tabLabels(open: Named[]): string[] {
   });
 }
 
+// ---------------------------------------------------------------- Markdown
+
+/** Whether a file is Markdown, going by its name. The backend agrees. */
+export const isMarkdown = (path: string | null) => /\.(md|markdown)$/i.test(path ?? "");
+
+/** Commands that write or need Typst. */
+const TYPST_ONLY = new Set([
+  "underline",
+  "highlight",
+  "text-color",
+  "subscript",
+  "superscript",
+  "term-list",
+  "insert-equation",
+  "insert-table",
+  "insert-quote",
+  "insert-code",
+  "insert-outline",
+  "insert-bibliography",
+  "citations",
+  "edit-at-cursor",
+  "paste-markdown",
+  "convert-markdown",
+  "export-html",
+  "export-markdown",
+]);
+
+export const unavailableInMarkdown = (action: string) =>
+  TYPST_ONLY.has(action) || action.startsWith("snippet-");
+
+/** Every command that can be unavailable, snippets aside. */
+export const TYPST_ONLY_ACTIONS: readonly string[] = [...TYPST_ONLY];
+
 // ---------------------------------------------------------------- Session
 
 /** An unsaved document, kept so that a crash does not lose it. */

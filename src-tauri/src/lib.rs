@@ -224,6 +224,17 @@ async fn write_file(path: PathBuf, text: String) -> Result<(), String> {
     files::write_atomic(&path, text.as_bytes())
 }
 
+/// Gray out these items of the menu bar, and enable the others. Only macOS
+/// has a menu bar; elsewhere this does nothing.
+#[tauri::command]
+fn set_menu_disabled(app: tauri::AppHandle, disabled: Vec<String>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    menu::set_disabled(&app, &disabled).map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, disabled);
+    Ok(())
+}
+
 /// The document named on the command line, if any: `typstview notes.typ`.
 #[tauri::command]
 fn startup_file() -> Option<PathBuf> {
@@ -262,6 +273,7 @@ pub fn run() {
             read_file,
             write_file,
             startup_file,
+            set_menu_disabled,
             complete,
             hover,
             symbols,

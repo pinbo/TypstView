@@ -254,6 +254,25 @@ mod tests {
     }
 
     #[test]
+    fn previews_and_exports_markdown_files() {
+        let mut engine = engine();
+        let path = Path::new("/nowhere/notes.MD");
+        let source = "# Title\n\nText with a note.[^1] Math $x^2$.\n\n[^1]: The note.\n";
+        let output = engine.compile(Some(path), source.into(), &[]);
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        assert_eq!(output.pages.unwrap().len(), 1);
+        assert!(engine.pdf(Some(path), source.into()).unwrap().starts_with(b"%PDF"));
+        // A problem cannot be placed in the Markdown, so no position is given.
+        let broken = engine.compile(Some(path), "![x](missing.png)".into(), &[]);
+        assert!(broken.pages.is_none());
+        assert!(broken.diagnostics.iter().all(|d| d.line.is_none() && d.from.is_none()));
+        assert!(engine.html(Some(path), source.into()).is_err());
+        assert!(engine.markdown(Some(path), source.into(), "f").is_err());
+        // The same text under a Typst name is not converted.
+        assert!(engine.compile(Some(Path::new("/nowhere/a.typ")), source.into(), &[]).pages.is_none());
+    }
+
+    #[test]
     fn numbers_pages_and_asks_before_replacing_them() {
         assert_eq!(page_paths(Path::new("/o/a.png"), 1), [Path::new("/o/a.png")]);
         let ten = page_paths(Path::new("/o/a.png"), 10);

@@ -1,6 +1,6 @@
 //! The macOS menu bar. Items are forwarded to the web view as `menu` events.
 
-use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{Menu, MenuEvent, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Runtime};
 
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
@@ -143,6 +143,27 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         app,
         &[&application, &file, &edit, &format, &insert, &view, &window],
     )
+}
+
+/// Disable our own items named in `disabled`, and enable the rest of them.
+pub fn set_disabled<R: Runtime>(app: &AppHandle<R>, disabled: &[String]) -> tauri::Result<()> {
+    fn visit<R: Runtime>(items: Vec<MenuItemKind<R>>, disabled: &[String]) -> tauri::Result<()> {
+        for item in items {
+            match item {
+                MenuItemKind::Submenu(menu) => visit(menu.items()?, disabled)?,
+                MenuItemKind::MenuItem(item) => {
+                    let off = disabled.iter().any(|id| item.id() == id.as_str());
+                    item.set_enabled(!off)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    match app.menu() {
+        Some(menu) => visit(menu.items()?, disabled),
+        None => Ok(()),
+    }
 }
 
 pub fn forward<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {

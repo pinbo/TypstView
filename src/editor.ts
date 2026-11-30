@@ -1,7 +1,14 @@
 // The CodeMirror source editor.
 import { closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { bracketMatching, indentOnInput, indentUnit } from "@codemirror/language";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import {
+  bracketMatching,
+  HighlightStyle,
+  indentOnInput,
+  indentUnit,
+  syntaxHighlighting,
+} from "@codemirror/language";
 import { lintGutter, setDiagnostics } from "@codemirror/lint";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import {
@@ -22,6 +29,7 @@ import {
   keymap,
   lineNumbers,
 } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
 import type { Diagnostic } from "./backend";
 
 const setHighlights = StateEffect.define<DecorationSet>();
@@ -41,12 +49,29 @@ const highlights = StateField.define<DecorationSet>({
 });
 
 const wrapping = new Compartment();
+/** What depends on whether the file is Typst or Markdown. */
+const language = new Compartment();
+
+// CodeMirror's Markdown grammar, in the colors Typst uses.
+const markdownColors = HighlightStyle.define([
+  { tag: tags.heading, class: "typ-heading" },
+  { tag: tags.strong, class: "typ-strong" },
+  { tag: tags.emphasis, class: "typ-emph" },
+  { tag: tags.strikethrough, class: "typ-strike" },
+  { tag: [tags.link, tags.url], class: "typ-label" },
+  { tag: tags.monospace, class: "typ-raw" },
+  { tag: tags.comment, class: "typ-comment" },
+  { tag: [tags.processingInstruction, tags.contentSeparator], class: "typ-marker" },
+  { tag: [tags.quote, tags.meta], class: "typ-punct" },
+]);
 
 export interface EditorHooks {
   onChange: () => void;
   onCursor: (line: number, column: number) => void;
-  /** Autocomplete, hover and editing shortcuts. */
+  /** Editing shortcuts. */
   extensions: Extension[];
+  /** Autocomplete and hover help, which only Typst files have. */
+  typstExtensions: Extension[];
 }
 
 /** One document as it was left: text, undo history, selection and scroll. */
@@ -58,6 +83,7 @@ export interface EditorSnapshot {
 export class Editor {
   readonly view: EditorView;
   private wrap: boolean;
+  private markdown = false;
   private readonly hooks: EditorHooks;
   private marks = new Map<string, Decoration>();
 
@@ -83,9 +109,8 @@ export class Editor {
         highlightSelectionMatches(),
         search({ top: true }),
         lintGutter(),
-        highlights,
+        language.of(this.languageExtensions()),
         wrapping.of(this.wrap ? EditorView.lineWrapping : []),
-        EditorState.languageData.of(() => [{ commentTokens: { line: "//" } }]),
         this.hooks.extensions,
         EditorView.contentAttributes.of({ spellcheck: "false", "aria-label": "Typst source" }),
         keymap.of([
@@ -104,6 +129,26 @@ export class Editor {
     });
   }
 
+  private languageExtensions(): Extension {
+    if (this.markdown) {
+      return [
+        markdown({ base: markdownLanguage, completeHTMLTags: false }),
+        syntaxHighlighting(markdownColors),
+      ];
+    }
+    return [
+      highlights,
+      EditorState.languageData.of(() => [{ commentTokens: { line: "//" } }]),
+      this.hooks.typstExtensions,
+    ];
+  }
+
+  /** Switch between editing Typst and Markdown. */
+  setMarkdown(markdown: boolean) {
+    this.markdown = markdown;
+    this.view.dispatch({ effects: language.reconfigure(this.languageExtensions()) });
+  }
+
   private reportCursor(state: EditorState) {
     const head = state.selection.main.head;
     const line = state.doc.lineAt(head);
@@ -114,7 +159,10 @@ export class Editor {
     return this.view.state.doc.toString();
   }
 
-  /** A document that has not been shown yet, with a fresh undo history. */
+  /**
+   * A document that has not been shown yet, with a fresh undo history. `show`
+   * sets it up for its language.
+   */
   create(text: string): EditorSnapshot {
     return { state: this.createState(text), scroll: null };
   }
@@ -124,11 +172,13 @@ export class Editor {
   }
 
   /** Show another document. This does not count as a change to it. */
-  show({ state, scroll }: EditorSnapshot) {
+  show({ state, scroll }: EditorSnapshot, markdown: boolean) {
+    this.markdown = markdown;
     this.view.setState(state);
     // Wrapping may have been toggled since the document was last on screen.
     const effects: StateEffect<unknown>[] = [
       wrapping.reconfigure(this.wrap ? EditorView.lineWrapping : []),
+      language.reconfigure(this.languageExtensions()),
     ];
     if (scroll) effects.push(scroll);
     this.view.dispatch({ effects });

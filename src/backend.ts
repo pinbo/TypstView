@@ -131,6 +131,8 @@ export interface NewEntry {
 export type Mode = "markup" | "math" | "code";
 
 export const backend = {
+  /** Gray out these items of the macOS menu bar, and enable the rest. */
+  setMenuDisabled: (disabled: string[]) => invoke<void>("set_menu_disabled", { disabled }),
   complete: (path: string | null, text: string, offset: number, explicit: boolean) =>
     invoke<Completions | null>("complete", { path, text, offset, explicit }),
   hover: (path: string | null, text: string, offset: number, before: boolean) =>

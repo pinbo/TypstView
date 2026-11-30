@@ -12,12 +12,14 @@ This is a first version. It has been **run only on macOS (Apple Silicon)**. See
 - Source editor and live preview side by side, with a draggable divider and
   editor-only, split and preview-only layouts.
 - The preview follows the editor buffer as you type. Saving is not required.
-- Syntax highlighting from Typst's own parser.
+- Syntax highlighting from Typst's own parser (CodeMirror's for Markdown).
 - Line wrapping, on by default (toggle: **Wrap** or Alt/Option+Z).
 - Compile errors and warnings: underlined in the editor, marked in the gutter and
   listed in a panel. Click an entry for the open document to jump to it. While the
   document has errors, the last good preview stays visible, dimmed.
 - Several files open at once, in [tabs](#tabs).
+- [Markdown files](#markdown-files), with Markdown formatting commands and a
+  preview.
 - New, open, save, save as, drag and drop, and `typstview file.typ` on the command line.
 - New projects with a Git repository (see [Projects](#projects)).
 - Export of the current buffer as PDF, PNG, SVG, HTML or Markdown (see
@@ -51,6 +53,36 @@ that tab. An untitled tab with nothing typed in it gives way to the file you ope
   one tab, save it to see the change in the main file's tab. In a new project,
   the section file's own tab reports the citation as an error, because the
   bibliography is in `main.typ`.
+
+## Markdown files
+
+A tab whose file ends in `.md` or `.markdown` edits Markdown. To start one, save
+a new tab under such a name.
+
+- **Highlighting** is CodeMirror's. Enter continues lists and quotes.
+- **These write Markdown**, with the usual shortcuts: bold, italic,
+  strikethrough, inline code, headings, bullet and numbered lists, block quote,
+  code block, comment (`<!-- -->`), link, image, footnote, and the symbol picker
+  (which inserts the character). Link, image and footnote insert text to fill in;
+  they do not open the visual editors.
+- **Everything else is grayed out** in the toolbar and the macOS menu, and its
+  shortcut says it is not available: underline, highlight, text color, sub- and
+  superscript, term list, equation, table, quote and code editors, citations,
+  bibliography, outline, Edit at Cursor, snippets, the Markdown-to-Typst commands,
+  and HTML and Markdown export. There is no autocomplete or hover help.
+- **Preview and PDF, PNG and SVG export** convert the file to Typst, on US Letter
+  paper with 1in margins and Typst's default font. It looks like a typeset
+  document, not like a web page or GitHub:
+  - **LaTeX math is not typeset.** `$x^2$` and `$$..$$` appear as written, set as
+    code.
+  - Inline HTML tags are ignored and their text kept (`<br>` still breaks the
+    line), so `<u>` and `<sub>` have no effect. Blocks of HTML appear as code.
+    This includes some of what TypstView's own Markdown export writes.
+  - Front matter and HTML comments are hidden.
+  - Local images are shown. Web images become links.
+  - Links to headings in the same file are plain text.
+  - Errors, such as a missing image, are listed without a line number and
+    cannot be clicked.
 
 ## Projects
 
@@ -140,9 +172,10 @@ tables, figures, footnotes and citations.)
   columns, centred block, line, definition, date).
 - **Markdown:** *Paste Markdown as Typst* converts the clipboard, and *Convert
   selection from Markdown* converts text already in the document. An ordinary
-  paste is never changed. LaTeX math and Markdown footnotes come through as
-  literal text, inline HTML tags are dropped (their text stays), and HTML blocks
-  are kept as code blocks.
+  paste is never changed. Footnotes become Typst footnotes when their text is
+  included, LaTeX math appears as written (set as code), front matter and HTML
+  comments are left out, inline HTML tags are dropped (their text stays), and
+  HTML blocks are kept as code blocks.
 
 ## Visual editors
 
@@ -318,11 +351,11 @@ hand on each platform.
 
 Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 
-- **Automated:** 44 Rust tests cover compiling and PDF output, PNG, SVG, HTML and
+- **Automated:** 46 Rust tests cover compiling and PDF output, PNG, SVG, HTML and
   Markdown export (including math as LaTeX), page file naming, project creation (including `git init`), error positions,
   highlighting, file writing, autocomplete, hover and symbols, reading and
   rewriting every construct (including refusal of those it cannot keep),
-  Markdown conversion and bibliography files. 14 Node tests cover the formatting
+  Markdown conversion and bibliography files. 18 Node tests cover the formatting
   commands, tab names and what is remembered between launches. The dialogs have no automated tests.
 - **Real app (development and packaged `.app`):** launching with a file,
   highlighting, line wrapping, preview rendering including an included file, and
@@ -365,6 +398,14 @@ Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
   including an image, and checked the prompt before replacing a changed image.
   The output has not been checked in a Markdown viewer or LaTeX renderer, and the
   menu item and save dialog have not been tried by hand.
+- **Markdown files:** exercised in the browser harness with the real compiler:
+  highlighting, preview, commands, shortcuts and list continuation, grayed out
+  controls, switching between Markdown and Typst tabs, and saving under the other
+  kind of name. In a packaged build with a separate app ID, a temporary
+  self-test confirmed the preview with a local image, bold, PDF, PNG and SVG
+  export, refusal of HTML export, and which macOS menu items are disabled and
+  enabled again. Not tried by hand in the real app window, including whether
+  shortcuts of disabled menu items behave there as in the browser.
 - **Not yet checked by hand in the real app:** native file and message dialogs,
   the macOS menu and shortcuts, the close and quit prompt, drag and drop, saving
   and PDF export through the UI, package download, and installing from the
@@ -422,11 +463,11 @@ and code signing.
 ```
 .github/workflows/   CI: tests and installers for each platform
 src/                 frontend: main.ts (app), documents.ts (tabs and session),
-                     editor.ts, preview.ts, assist.ts
+                     markdown-format.ts, editor.ts, preview.ts, assist.ts
                      (autocomplete), insert.ts, forms.ts, dialog.ts, format.ts,
                      export.ts, project.ts
 src-tauri/src/       engine.rs (Typst), ide.rs, constructs.rs (visual editor model),
-                     markdown.rs (import), to_markdown.rs, latex.rs and
+                     markdown.rs (reading Markdown), to_markdown.rs, latex.rs and
                      html_rules.rs (export), bibliography.rs, export.rs, project.rs,
                      files.rs, lib.rs, menu.rs
 samples/             a small multi-file example document

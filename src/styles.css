@@ -397,6 +397,7 @@ button[aria-pressed="true"] {
 .typ-escape { color: var(--syn-escape); }
 .typ-strong { font-weight: 700; }
 .typ-emph { font-style: italic; }
+.typ-strike { text-decoration: line-through; }
 .typ-link { color: var(--syn-label); text-decoration: underline; }
 .typ-raw { color: var(--syn-string); }
 .typ-label,
@@ -416,6 +417,11 @@ button[aria-pressed="true"] {
 .typ-error { color: var(--error); text-decoration: underline wavy; }
 /* Tokens inside a heading keep the heading colour. */
 .typ-heading :not(.typ-error) { color: inherit; }
+
+#toolbar button:disabled,
+#formatbar button:disabled {
+  opacity: 0.35;
+}
 
 #toolbar,
 #formatbar {
