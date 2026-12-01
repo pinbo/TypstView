@@ -356,7 +356,7 @@ use Dialect::{Latex, Typst};
 
 /// The syntaxes an equation may be in, the likeliest first. Markdown does not
 /// say, so this goes by what only one of them would write.
-fn dialects(text: &str) -> &'static [Dialect] {
+pub(crate) fn dialects(text: &str) -> &'static [Dialect] {
     let chars: Vec<char> = text.chars().collect();
     // `\frac`, `\,` or `\{`; and braces around a subscript or superscript.
     let command = chars
@@ -428,6 +428,7 @@ pub fn to_document(
         pick,
         forced: None,
         typeset: Vec::new(),
+        runs: None,
     };
     let body = convert(markdown, Some(&mut math));
     let import = if math.typeset.iter().any(|(_, d)| *d == Latex) {
@@ -441,25 +442,72 @@ pub fn to_document(
     }
 }
 
+/// Characters from Unicode's private use area, which mark out what each piece
+/// of code produces. Documents do not use them.
+const MARKER: [char; 2] = ['\u{e000}', '\u{e001}'];
+
+/// The text put before and after the `index`-th piece of code.
+pub(crate) fn run_markers(index: usize) -> (String, String) {
+    let [open, close] = MARKER;
+    (
+        format!("{open}S{index}{close}"),
+        format!("{open}E{index}{close}"),
+    )
+}
+
+/// `markdown` without the characters that have a meaning of our own.
+pub(crate) fn clean(markdown: &str) -> String {
+    markdown.replace(|c| c == '\0' || MARKER.contains(&c), "")
+}
+
+/// A document for finding what each piece of Typst code in a Markdown file
+/// produces. Equations stay as written, as code does not see them.
+pub(crate) fn to_evaluation_document(markdown: &str, settings: &str) -> String {
+    let mut math = Math {
+        pick: &|_| None,
+        forced: None,
+        typeset: Vec::new(),
+        runs: Some(0),
+    };
+    let body = convert(markdown, Some(&mut math));
+    format!("{settings}{body}\n")
+}
+
+/// The math syntax a `math:` line of front matter insists on.
+pub(crate) fn forced_dialect(front_matter: &str) -> Option<&'static [Dialect]> {
+    let mut forced = None;
+    for line in front_matter.lines() {
+        let Some(value) = line.strip_prefix("math:") else {
+            continue;
+        };
+        match value.trim().trim_matches(['"', '\'']) {
+            "typst" => forced = Some(&[Typst] as &[Dialect]),
+            "latex" => forced = Some(&[Latex] as &[Dialect]),
+            _ => {}
+        }
+    }
+    forced
+}
+
 struct Math<'a> {
     pick: &'a dyn Fn(&Equation) -> Option<Dialect>,
     /// Set by a `math:` line in the front matter.
     forced: Option<&'static [Dialect]>,
     typeset: Vec<(Equation, Dialect)>,
+    /// Set to mark what code produces: how many pieces have been seen.
+    runs: Option<usize>,
 }
 
 impl Math<'_> {
+    /// The markers for the next piece of code, if they are wanted.
+    fn next_markers(&mut self) -> Option<(String, String)> {
+        let index = self.runs.as_mut()?;
+        *index += 1;
+        Some(run_markers(*index - 1))
+    }
+
     fn read_front_matter(&mut self, text: &str) {
-        for line in text.lines() {
-            let Some(value) = line.strip_prefix("math:") else {
-                continue;
-            };
-            match value.trim().trim_matches(['"', '\'']) {
-                "typst" => self.forced = Some(&[Typst]),
-                "latex" => self.forced = Some(&[Latex]),
-                _ => {}
-            }
-        }
+        self.forced = forced_dialect(text).or(self.forced);
     }
 
     /// The call that typesets this equation, if it is to be typeset.
@@ -582,6 +630,21 @@ pub fn to_typst(markdown: &str) -> String {
     convert(markdown, None)
 }
 
+/// The extensions to Markdown that are understood.
+pub(crate) fn options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_MATH
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+}
+
+/// Where `x^2^` and `H~2~O` have a sign that stands for a tag, and which tag.
+pub(crate) fn short_forms(markdown: &str) -> Vec<(usize, &'static str)> {
+    events_and_signs(markdown, options()).1
+}
+
 /// A `^` or `~` in ordinary text.
 struct Mark {
     /// Where it is in the source, and in which event.
@@ -595,6 +658,14 @@ struct Mark {
 ///
 /// As in Pandoc, nothing between a pair of these signs may be a space.
 fn events(markdown: &str, options: Options) -> Vec<Event<'_>> {
+    events_and_signs(markdown, options).0
+}
+
+/// `events`, and for each sign that became a tag, where it is and the tag.
+fn events_and_signs(
+    markdown: &str,
+    options: Options,
+) -> (Vec<Event<'_>>, Vec<(usize, &'static str)>) {
     let parsed: Vec<_> = Parser::new_ext(markdown, options)
         .into_offset_iter()
         .collect();
@@ -602,6 +673,8 @@ fn events(markdown: &str, options: Options) -> Vec<Event<'_>> {
     let mut marks = Vec::new();
     // For each event, what it is replaced with if it is a lone-tilde pair.
     let mut subscripts = HashMap::new();
+    // The same tildes, by where they are in the source.
+    let mut signs = Vec::new();
     // Inside code, front matter, an image's description or a written-out
     // address, signs are only themselves.
     let mut verbatim = Vec::new();
@@ -636,6 +709,8 @@ fn events(markdown: &str, options: Options) -> Vec<Event<'_>> {
                     });
                     if let Some(end) = end {
                         subscripts.insert(index + end, "</sub>");
+                        signs.push((range.start, "<sub>"));
+                        signs.push((range.end - 1, "</sub>"));
                     }
                 }
             }
@@ -728,6 +803,8 @@ fn events(markdown: &str, options: Options) -> Vec<Event<'_>> {
         tags.push((to, after));
     }
     tags.sort_unstable_by_key(|&(at, _)| at);
+    signs.extend_from_slice(&tags);
+    signs.sort_unstable_by_key(|&(at, _)| at);
 
     let mut tags = tags.into_iter().peekable();
     let mut events = Vec::with_capacity(parsed.len());
@@ -754,12 +831,12 @@ fn events(markdown: &str, options: Options) -> Vec<Event<'_>> {
             events.push(Event::Text(markdown[start..range.end].into()));
         }
     }
-    events
+    (events, signs)
 }
 
 /// The language of a fenced code block, given what follows its opening fence.
 /// `{typ}`, as R Markdown writes it, is `typ`.
-fn language(info: &str) -> String {
+pub(crate) fn language(info: &str) -> String {
     let info = info.trim();
     let info = info.strip_prefix('{').unwrap_or(info);
     info.split([' ', ',', '{', '}'])
@@ -769,11 +846,11 @@ fn language(info: &str) -> String {
 }
 
 /// Typst blocks in this language are run; to only show code, write `typst`.
-const RUN_LANGUAGE: &str = "typ";
+pub(crate) const RUN_LANGUAGE: &str = "typ";
 
 /// The markup in inline code such as `` `typ #today` ``. Anything without the
 /// `#` is ordinary code.
-fn inline_run(code: &str) -> Option<&str> {
+pub(crate) fn inline_run(code: &str) -> Option<&str> {
     let rest = code.strip_prefix(RUN_LANGUAGE)?;
     let markup = rest.strip_prefix(' ')?.trim();
     markup.starts_with('#').then_some(markup)
@@ -782,14 +859,9 @@ fn inline_run(code: &str) -> Option<&str> {
 /// Without `math`, which is for previewing and exporting, equations are shown
 /// as written and Typst code is not run.
 fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_MATH
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    let options = options();
     // The NUL character marks footnotes, and has no place in a document.
-    let markdown = markdown.replace('\0', "");
+    let markdown = clean(markdown);
     let mut footnotes = Footnotes::default();
     // Names of the footnote definitions being read.
     let mut defining: Vec<String> = Vec::new();
@@ -880,10 +952,17 @@ fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
                         let text = code.take().unwrap_or_default();
                         let text = text.strip_suffix('\n').unwrap_or(&text);
                         if math.is_some() && lang == RUN_LANGUAGE {
+                            let markers = math.as_mut().and_then(|m| m.next_markers());
+                            if let Some((open, _)) = &markers {
+                                top.block(open);
+                            }
                             // As it is, so that what it defines and sets
                             // holds for the rest of the document.
                             if !text.trim().is_empty() {
                                 top.block(text);
+                            }
+                            if let Some((_, close)) = &markers {
+                                top.block(close);
                             }
                         } else {
                             top.block(&write_raw(&lang, text, true));
@@ -1021,7 +1100,14 @@ fn convert(markdown: &str, mut math: Option<&mut Math>) -> String {
                     .flatten();
                 if let Some(markup) = run {
                     // The brackets keep it apart from the text around it.
-                    top.call(&format!("#[{markup}]"));
+                    match math.as_mut().and_then(|m| m.next_markers()) {
+                        Some((open, close)) => {
+                            top.inline(&open);
+                            top.call(&format!("#[{markup}]"));
+                            top.inline(&close);
+                        }
+                        None => top.call(&format!("#[{markup}]")),
+                    }
                 } else if text.contains('`') || text.is_empty() {
                     top.call(&format!("#raw({})", string_literal(&text)));
                 } else {

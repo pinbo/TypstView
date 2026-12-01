@@ -91,7 +91,6 @@ const TYPST_ONLY = new Set([
   "paste-markdown",
   "convert-markdown",
   "export-html",
-  "export-markdown",
 ]);
 
 export const unavailableInMarkdown = (action: string) =>

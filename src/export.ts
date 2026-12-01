@@ -2,6 +2,7 @@
 import { message, save } from "@tauri-apps/plugin-dialog";
 import { backend, type ExportFormat } from "./backend";
 import { el, field, openDialog, select } from "./dialog";
+import { isMarkdown } from "./documents";
 
 export interface ExportHost {
   documentPath: () => string | null;
@@ -63,7 +64,8 @@ export async function exportAs(kind: ExportKind, host: ExportHost) {
   const stem = path ? path.replace(/\.[^.\\/]*$/, "") : "untitled";
   const target = await save({
     filters: [{ name: label, extensions: [extension] }],
-    defaultPath: `${stem}.${extension}`,
+    // From a Markdown file, the plain name would be the file itself.
+    defaultPath: `${stem}${kind === "markdown" && isMarkdown(path) ? "-github" : ""}.${extension}`,
   });
   if (!target) return;
 

@@ -121,7 +121,7 @@ test("files are Markdown by name, and some actions are not for them", () => {
   }
   for (const action of [
     "bold", "comment", "insert-link", "symbols", "export", "export-png", "save",
-    "highlight", "subscript", "superscript", "text-color",
+    "highlight", "subscript", "superscript", "text-color", "export-markdown",
   ]) {
     assert.ok(!unavailableInMarkdown(action), action);
   }

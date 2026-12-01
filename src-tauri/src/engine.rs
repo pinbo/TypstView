@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::front_matter;
+use crate::github;
+use crate::latex;
 use crate::markdown::{self, Dialect, Equation};
 use crate::to_markdown::{self, Markdown};
 use serde::Serialize;
@@ -338,7 +340,11 @@ impl Engine {
 
     /// The file's set rules that work, and a warning for each that does not, so
     /// that one mistake cannot take away the preview.
-    fn usable_settings(&mut self, path: Option<&Path>, text: &str) -> (String, Vec<Diagnostic>) {
+    pub(crate) fn usable_settings(
+        &mut self,
+        path: Option<&Path>,
+        text: &str,
+    ) -> (String, Vec<Diagnostic>) {
         let found = front_matter::read(text);
         let mut rules = String::new();
         let mut problems = found.problems;
@@ -603,6 +609,60 @@ impl Engine {
             return Err(vec![refused]);
         }
         self.set_document(path, text);
+        self.run_html()
+    }
+
+    /// A Markdown file with its Typst evaluated, as GitHub-flavored Markdown.
+    pub fn github_markdown(
+        &mut self,
+        path: Option<&Path>,
+        text: &str,
+        assets_folder: &str,
+    ) -> Result<(Markdown, Vec<Diagnostic>), Vec<Diagnostic>> {
+        github::export(self, path, text, assets_folder)
+    }
+
+    /// The HTML tree of what was converted from a Markdown file, within the
+    /// limits that such code has.
+    pub(crate) fn markdown_html(
+        &mut self,
+        path: Option<&Path>,
+        source: String,
+    ) -> Result<(typst_html::HtmlDocument, Vec<Diagnostic>), Vec<Diagnostic>> {
+        self.set_markdown(path, source);
+        self.run_html().map_err(|mut diagnostics| {
+            // Positions would refer to the converted text, which nobody sees.
+            for d in &mut diagnostics {
+                (d.line, d.column, d.from, d.to) = (None, None, None, None);
+            }
+            diagnostics
+        })
+    }
+
+    /// An equation in Typst syntax as LaTeX.
+    pub(crate) fn latex_of_typst_math(
+        &mut self,
+        path: Option<&Path>,
+        text: &str,
+        block: bool,
+    ) -> Result<String, String> {
+        let source = markdown::math_call(text, block, Dialect::Typst);
+        let (document, _) = self.markdown_html(path, source).map_err(|diagnostics| {
+            diagnostics
+                .first()
+                .map(|d| d.message.clone())
+                .unwrap_or_default()
+        })?;
+        to_markdown::math_in(document.root())
+            .map(latex::convert)
+            .map(|latex| latex.trim().to_string())
+            .ok_or_else(|| "it made no equation".into())
+    }
+
+    /// Compile what was last set as an HTML tree.
+    fn run_html(
+        &mut self,
+    ) -> Result<(typst_html::HtmlDocument, Vec<Diagnostic>), Vec<Diagnostic>> {
         let mut library = self.html_library.take().unwrap_or_else(|| {
             let features = [Feature::Html].into_iter().collect();
             let mut library = Library::builder().with_features(features).build();

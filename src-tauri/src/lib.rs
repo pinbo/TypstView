@@ -5,6 +5,7 @@ pub mod engine;
 pub mod export;
 mod files;
 mod front_matter;
+mod github;
 mod html_rules;
 mod html_tags;
 pub mod ide;
@@ -78,7 +79,14 @@ async fn export_document(
         let source = path.clone();
         let folder = export::assets_folder(&target);
         let result = compiler
-            .run(move |engine| engine.markdown(source.as_deref(), text, &folder))
+            .run(move |engine| {
+                let path = source.as_deref();
+                if engine::is_markdown(path) {
+                    engine.github_markdown(path, &text, &folder)
+                } else {
+                    engine.markdown(path, text, &folder)
+                }
+            })
             .await?;
         return match result {
             Ok((markdown, warnings)) => {

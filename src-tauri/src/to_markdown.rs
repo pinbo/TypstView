@@ -53,6 +53,17 @@ const NAMES: &[&str] = &[
     "ul",
 ];
 
+/// The first `<math>` element below `element`.
+pub fn math_in(element: &HtmlElement) -> Option<&HtmlElement> {
+    elements(element).find_map(|child| {
+        if tag_name(child) == "math" {
+            Some(child)
+        } else {
+            math_in(child)
+        }
+    })
+}
+
 pub fn attribute<'a>(element: &'a HtmlElement, name: &str) -> Option<&'a str> {
     element
         .attrs
@@ -607,7 +618,7 @@ fn flush(blocks: &mut Vec<String>, inline: &mut String) {
 }
 
 /// Stop text at the start of a line from becoming a heading, quote or list.
-fn escape_line_start(line: &str) -> String {
+pub(crate) fn escape_line_start(line: &str) -> String {
     let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let after = &line[digits..];
     if digits > 0 && (after.starts_with(". ") || after.starts_with(") ")) {

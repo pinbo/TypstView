@@ -69,7 +69,9 @@ a new tab under such a name.
 - **Everything else is grayed out** in the toolbar and the macOS menu, and its
   shortcut says it is not available: underline, term list, equation,
   table, quote and code editors, citations, bibliography, outline, Edit at Cursor, snippets, the Markdown-to-Typst commands,
-  and HTML and Markdown export. There is no autocomplete or hover help.
+  and HTML export. There is no autocomplete or hover help.
+- **Export as… → GitHub Markdown** writes a copy
+  [with its Typst evaluated](#export-for-github).
 - **Typst code** in `typ` blocks and inline code is
   [run](#running-typst-code).
 - **Preview and PDF, PNG and SVG export** convert the file to Typst, on US Letter
@@ -164,6 +166,38 @@ The total is `typ #scores.sum()`.
   viewers show it as code too.
 - **Opening a Markdown file runs its code** to show the preview. The file limits
   above apply, but code can still make compiling slow or change what is shown.
+
+### Export for GitHub
+
+**Export as… → GitHub Markdown** (File → Export GitHub Markdown… on macOS) saves a
+copy that GitHub can show without Typst, named `name-github.md` unless you choose
+otherwise. The file you are editing cannot be chosen.
+
+The copy is your source, as written, except for these:
+
+| In your file | In the copy |
+|---|---|
+| `typ` and `{typ}` blocks, and inline `typ` code | What they produce, as Markdown. A block that shows nothing is removed |
+| Typst math | LaTeX. LaTeX math stays as written |
+| `x^2^`, `H~2~O` | `x<sup>2</sup>`, `H<sub>2</sub>O` |
+| `page`, `text`, `par` and `math` in front matter | Removed. Other front matter stays |
+
+`typst` blocks, comments, HTML, images and other code stay, so you can still
+[show code without running it](#running-typst-code).
+
+- Code runs as in the preview, in one document, in order. What it produces is
+  converted as described under [Markdown export](#markdown), by way of Typst's
+  experimental HTML export: layout is lost, and drawings such as shapes are left
+  out. Images that code makes are saved in a `name-github_files` folder.
+- **Only what code writes where it stands is carried over.** Its `set` and `show`
+  rules do not change the Markdown that follows, and page headers and footers do
+  not appear. Check anything that depends on page numbers or layout.
+- A value that is not text, such as a length, appears as code, as in the preview.
+- Footnotes that code makes are added at the end, named `[^typ-1]` and so on.
+  Links that code makes to places within the document may not work.
+- An equation in Typst syntax that cannot be converted stays as written, with a
+  warning. A mistake in code stops the export.
+- GitHub removes `style`, so colored text appears without its color there.
 
 ### Superscript and subscript
 
@@ -522,7 +556,7 @@ hand on each platform.
 
 Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 
-- **Automated:** 60 Rust tests (the math tests download mitex the first time)
+- **Automated:** 67 Rust tests (the math tests download mitex the first time)
   cover compiling and PDF output, PNG, SVG, HTML and
   Markdown export (including math as LaTeX), page file naming, project creation (including `git init`), error positions,
   highlighting, file writing, autocomplete, hover and symbols, reading and
@@ -586,6 +620,10 @@ Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
 - **Typst math in Markdown:** automated tests cover the syntax guess, the front
   matter setting, mistakes, and what hidden code can load. A packaged self-test
   exported a file mixing both syntaxes, and the rendered page was inspected.
+- **GitHub Markdown export:** automated tests, and a temporary self-test in a
+  packaged build that exported a file using code, tables, lists and math. The
+  result has not been viewed on GitHub, and the menu item and save dialog have
+  not been tried by hand.
 - **Not yet checked by hand in the real app:** native file and message dialogs,
   the macOS menu and shortcuts, the close and quit prompt, drag and drop, saving
   and PDF export through the UI, package download, and installing from the
@@ -647,7 +685,7 @@ src/                 frontend: main.ts (app), documents.ts (tabs and session),
                      (autocomplete), insert.ts, forms.ts, dialog.ts, format.ts,
                      export.ts, project.ts
 src-tauri/src/       engine.rs (Typst), ide.rs, constructs.rs (visual editor model),
-                     markdown.rs, front_matter.rs, html_tags.rs and css_color.rs (reading Markdown), to_markdown.rs, latex.rs and
+                     markdown.rs, front_matter.rs, html_tags.rs and css_color.rs (reading Markdown), github.rs, to_markdown.rs, latex.rs and
                      html_rules.rs (export), bibliography.rs, export.rs, project.rs,
                      files.rs, lib.rs, menu.rs
 samples/             a small multi-file example document
