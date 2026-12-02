@@ -8,6 +8,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::front_matter;
@@ -27,9 +28,37 @@ use typst::{Feature, Library, LibraryExt, World, WorldExt};
 use typst_kit::datetime::Time;
 use typst_kit::downloader::SystemDownloader;
 use typst_kit::files::{FileLoader, FileStore, FsRoot};
-use typst_kit::fonts::FontStore;
+use typst_kit::fonts::{FontSource, FontStore};
 use typst_kit::packages::SystemPackages;
 use typst_layout::PagedDocument;
+
+/// A font from the system. The faces of one file share its bytes, and the file
+/// is mapped rather than read, so that a large collection costs little memory
+/// (several faces of a CJK collection otherwise each hold a full copy).
+struct SystemFont {
+    path: PathBuf,
+    index: u32,
+    files: Arc<Mutex<HashMap<PathBuf, Bytes>>>,
+}
+
+impl FontSource for SystemFont {
+    fn load(&self) -> Option<Font> {
+        let mut files = self.files.lock().ok()?;
+        let data = match files.get(&self.path) {
+            Some(data) => data.clone(),
+            None => {
+                let file = std::fs::File::open(&self.path).ok()?;
+                // SAFETY: as in Typst's own command line, a font file is
+                // assumed not to be changed while the app runs.
+                let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+                let data = Bytes::new(map);
+                files.insert(self.path.clone(), data.clone());
+                data
+            }
+        };
+        Font::new(data, self.index)
+    }
+}
 
 /// File name used for a document that has never been saved.
 const UNTITLED: &str = "untitled.typ";
@@ -199,7 +228,11 @@ impl Engine {
     pub fn new() -> Self {
         let mut fonts = FontStore::new();
         // System fonts first, so they win over the bundled copies (as in the CLI).
-        fonts.extend(typst_kit::fonts::system());
+        let files = Arc::new(Mutex::new(HashMap::new()));
+        fonts.extend(typst_kit::fonts::system().map(|(font, info)| {
+            let path = font.path;
+            (SystemFont { path, index: font.index, files: files.clone() }, info)
+        }));
         fonts.extend(typst_kit::fonts::embedded());
 
         let packages = SystemPackages::new(SystemDownloader::new(concat!(
