@@ -31,13 +31,20 @@ const PX_PER_PT = 96 / 72;
 const NEAR = "1200px 0px";
 /**
  * The page's SVG, safe to put into the document. Typst writes no scripts or
- * event handlers, but a link can point at `javascript:`, and the page could
- * navigate to one. So links become plain groups, and anything else that could
- * run code leaves the page blank.
+ * event handlers, so a page with one is left blank. Its links are the one
+ * thing that does something: they are cut loose from the browser, so that they
+ * cannot navigate to `javascript:` or anywhere else, and a web or mail address
+ * is kept in `data-link` for `onLink` to open outside the app.
  */
 function safe(svg: string): string {
   if (/<script|<foreignObject|<iframe|<embed|<object|<[^<>]*\son[a-z]+\s*=/i.test(svg)) return "";
-  return svg.replace(/<a(?=[\s>])/g, "<g").replace(/<\/a>/g, "</g>");
+  return svg.replace(/<a(\s[^<>]*)?>/g, (_, attributes: string | undefined) => {
+    const transform = /\stransform="[^"<>]*"/.exec(attributes ?? "")?.[0] ?? "";
+    const href = /\shref="([^"]*)"/.exec(attributes ?? "")?.[1] ?? "";
+    const url = href.replace(/&amp;/g, "&");
+    const web = /^(https?:\/\/|mailto:)\S*$/i.test(url);
+    return web ? `<a${transform} data-link="${href}">` : `<a${transform}>`;
+  });
 }
 
 /** The pages of a document that is not on screen. */
@@ -59,7 +66,15 @@ export class Preview {
     private readonly scroller: HTMLElement,
     private readonly container: HTMLElement,
     private readonly onZoom: (label: string) => void,
+    private readonly onLink: (url: string) => void,
   ) {
+    container.addEventListener("click", (event) => {
+      const link = (event.target as Element).closest("a[data-link]");
+      const url = link?.getAttribute("data-link");
+      if (!url) return;
+      event.preventDefault();
+      this.onLink(url);
+    });
     this.observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {

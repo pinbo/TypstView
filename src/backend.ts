@@ -167,5 +167,6 @@ export const backend = {
   highlightClasses: () => invoke<string[]>("highlight_classes"),
   readFile: (path: string) => invoke<string>("read_file", { path }),
   writeFile: (path: string, text: string) => invoke<void>("write_file", { path, text }),
+  openLink: (url: string) => invoke<void>("open_link", { url }),
   startupFile: () => invoke<string | null>("startup_file"),
 };

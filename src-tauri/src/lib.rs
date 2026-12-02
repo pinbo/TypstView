@@ -10,6 +10,7 @@ mod html_rules;
 mod html_tags;
 pub mod ide;
 mod latex;
+mod link;
 pub mod markdown;
 pub mod project;
 pub mod to_markdown;
@@ -246,6 +247,12 @@ fn set_menu_disabled(app: tauri::AppHandle, disabled: Vec<String>) -> Result<(),
     Ok(())
 }
 
+/// Open a link of the preview in the browser or mail program.
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    link::open(&url)
+}
+
 /// The document named on the command line, if any: `typstview notes.typ`.
 #[tauri::command]
 fn startup_file() -> Option<PathBuf> {
@@ -283,6 +290,7 @@ pub fn run() {
             highlight_classes,
             read_file,
             write_file,
+            open_link,
             startup_file,
             set_menu_disabled,
             complete,

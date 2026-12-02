@@ -161,9 +161,14 @@ const editor: Editor = new Editor($("editor"), wrap, {
   },
 });
 
-const preview = new Preview($("preview"), $("pages"), (label) => {
-  $("zoom-label").textContent = label;
-});
+const preview = new Preview(
+  $("preview"),
+  $("pages"),
+  (label) => {
+    $("zoom-label").textContent = label;
+  },
+  (url) => backend.openLink(url).catch((error) => notify(String(error), true)),
+);
 
 let highlightClasses: string[] = [];
 

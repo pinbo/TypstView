@@ -266,6 +266,12 @@ button[aria-pressed="true"] {
   pointer-events: none;
 }
 
+/* Links are the one part of a page that answers the pointer. */
+.page a[data-link] {
+  pointer-events: all;
+  cursor: pointer;
+}
+
 #problems {
   max-height: 30%;
   overflow: auto;
