@@ -152,6 +152,11 @@ export const backend = {
     invoke<void>("add_bibliography_entry", { document, file, entry }),
   relativePath: (document: string, target: string) =>
     invoke<string>("document_relative_path", { document, target }),
+  /** Copy a picture file into the document's `images` folder, if it is outside. */
+  importImage: (document: string, source: string) =>
+    invoke<string>("import_image", { document, source }),
+  saveImage: (document: string, name: string, data: string) =>
+    invoke<string>("save_image", { document, name, data }),
   compile: (path: string | null, text: string, known: string[]) =>
     invoke<CompileOutput>("compile", { path, text, known }),
   exportDocument: (

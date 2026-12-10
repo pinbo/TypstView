@@ -145,10 +145,12 @@ const insert = insertCommands({
   isMarkdown: () => isMarkdown(documentPath()),
   notify: (text, isError) => notify(text, isError),
   recompile: () => requestCompile(),
+  save: saveDocument,
+  exclusive,
 });
 
 const editor: Editor = new Editor($("editor"), wrap, {
-  extensions: [Prec.high(keymap.of(insert.keymap))],
+  extensions: [Prec.high(keymap.of(insert.keymap)), insert.pastePictures],
   typstExtensions: [typstAssist(documentPath)],
   onChange: () => {
     updateTitle();
@@ -817,8 +819,13 @@ async function start() {
 
   await appWindow.onDragDropEvent((event) => {
     if (event.payload.type !== "drop") return;
-    const { paths } = event.payload;
-    if (paths.length && !isDialogOpen()) void exclusive(() => openPaths(paths));
+    const { paths, position } = event.payload;
+    // Windows reports screen pixels; macOS and Linux already report CSS ones.
+    const scale = navigator.userAgent.includes("Windows") ? window.devicePixelRatio : 1;
+    if (!paths.length || isDialogOpen()) return;
+    void exclusive(async () => {
+      await openPaths(await insert.dropFiles(paths, position.x / scale, position.y / scale));
+    });
   });
 
   window.addEventListener("beforeunload", writeSession);

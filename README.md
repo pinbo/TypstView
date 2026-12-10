@@ -21,6 +21,7 @@ This is a first version. It has been **run only on macOS (Apple Silicon)**. See
 - [Markdown files](#markdown-files), with Markdown formatting commands and a
   preview.
 - New, open, save, save as, drag and drop, and `typstview file.typ` on the command line.
+- Pasting or dropping a picture adds it to the document (see [Pictures](#pictures)).
 - New projects with a Git repository (see [Projects](#projects)).
 - Export of the current buffer as PDF, PNG, SVG, HTML or Markdown (see
   [Export](#export)).
@@ -33,10 +34,29 @@ This is a first version. It has been **run only on macOS (Apple Silicon)**. See
 - CRLF line endings and a UTF-8 BOM are preserved. (A file that mixes line
   endings is saved with CRLF.)
 
+## Pictures
+
+Paste a picture, such as a screenshot, or drop picture files on the window. In a
+Typst file this writes a `#figure(..)` with the cursor in its caption; in a
+Markdown file, `![](..)` with the cursor in the description.
+
+- Pictures are copied into an `images` folder beside the document, which is made
+  if needed. A file already in the document's folder is linked where it is.
+- Nothing is overwritten: an identical file is reused, and a different one with
+  the same name gets `-2`, `-3` and so on. Spaces and punctuation that would need
+  escaping become `-`. Screenshots are named `pasted-<date>-<time>.png`.
+- A dropped picture goes on the line you drop it on, or at the cursor if you
+  drop it outside the editor.
+- PNG, JPEG, GIF, SVG, WebP and PDF work; HEIC, TIFF and others are refused,
+  since Typst cannot display them.
+- An untitled document is saved first, because the folder goes beside it.
+- Undo removes the text but keeps the copied file.
+
 ## Tabs
 
 **New** (or **+** beside the tabs) and **Open** add a tab; the open window and
-drag and drop accept several files. Opening a file that already has a tab goes to
+drag and drop accept several files. (Dropped [pictures](#pictures) are inserted
+instead.) Opening a file that already has a tab goes to
 that tab. An untitled tab with nothing typed in it gives way to the file you open.
 
 - Each tab keeps its own text, undo history, cursor, scroll positions and

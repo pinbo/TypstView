@@ -9,6 +9,7 @@ mod github;
 mod html_rules;
 mod html_tags;
 pub mod ide;
+mod images;
 mod latex;
 mod link;
 pub mod markdown;
@@ -20,6 +21,7 @@ mod menu;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
 use bibliography::{BibEntry, NewEntry};
 use constructs::{Construct, Detection};
 use engine::{CompileOutput, Engine};
@@ -226,6 +228,21 @@ fn document_relative_path(document: PathBuf, target: PathBuf) -> Result<String, 
     files::relative_to_document(&document, &target)
 }
 
+/// Bring a dropped picture file into the document's folder.
+#[tauri::command]
+async fn import_image(document: PathBuf, source: PathBuf) -> Result<String, String> {
+    images::import(&document, &source)
+}
+
+/// Save a pasted picture beside the document. `data` is base64.
+#[tauri::command]
+async fn save_image(document: PathBuf, name: String, data: String) -> Result<String, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|e| e.to_string())?;
+    images::save(&document, &name, &bytes)
+}
+
 #[tauri::command]
 async fn read_file(path: PathBuf) -> Result<String, String> {
     files::read_text(&path)
@@ -303,7 +320,9 @@ pub fn run() {
             markdown_to_typst,
             bibliography_entries,
             add_bibliography_entry,
-            document_relative_path
+            document_relative_path,
+            import_image,
+            save_image
         ]);
 
     // macOS needs a menu bar. Windows and Linux use the in-window toolbar.

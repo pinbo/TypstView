@@ -3,7 +3,7 @@
 import { snippet } from "@codemirror/autocomplete";
 import { toggleComment } from "@codemirror/commands";
 import type { EditorState, TransactionSpec } from "@codemirror/state";
-import type { KeyBinding } from "@codemirror/view";
+import { EditorView, type KeyBinding } from "@codemirror/view";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { backend, type Construct, type ConstructType, type SymbolEntry } from "./backend";
@@ -36,6 +36,15 @@ import {
   type MarkdownTag,
 } from "./markdown-format";
 import { blank, formFor, TITLES, type FormContext } from "./forms";
+import {
+  dropPosition,
+  insertPictures,
+  isPicture,
+  isPicturePaste,
+  markdownPicture,
+  pastedName,
+  type Piece,
+} from "./images";
 
 export interface Host {
   editor: () => Editor;
@@ -45,6 +54,10 @@ export interface Host {
   notify: (text: string, isError?: boolean) => void;
   /** Files used by the document changed on disk. */
   recompile: () => void;
+  /** Save the document, asking where if need be; `false` if that was not done. */
+  save: () => Promise<boolean>;
+  /** Run a command by itself: it is skipped while another one is busy. */
+  exclusive: (task: () => Promise<unknown>) => Promise<void>;
 }
 
 /**
@@ -491,6 +504,120 @@ export function insertCommands(host: Host) {
     await load();
   }
 
+  // ------------------------------------------------------------ Pictures
+
+  /** Whether pictures can be written into the document: Typst or Markdown. */
+  function takesPictures(): boolean {
+    const path = host.documentPath();
+    return path === null || host.isMarkdown() || /\.typ$/i.test(path);
+  }
+
+  async function pieceFor(path: string, inCode: boolean): Promise<Piece> {
+    if (host.isMarkdown()) return { text: markdownPicture(path), cursor: 2 };
+    // Rendered with a caption to find, which is then taken out again.
+    const marker = "typstview-caption";
+    const source = await backend.renderConstruct(
+      {
+        type: "figure",
+        figure: true,
+        image: { path, width: "80%", extra: [] },
+        content: "",
+        caption: marker,
+        label: "",
+        extra: [],
+      },
+      inCode,
+      "",
+    );
+    return { text: source.replace(marker, ""), cursor: source.indexOf(marker) };
+  }
+
+  /**
+   * Store each picture beside the document with `store`, then refer to them at
+   * `at`, or over the selection. An untitled document is saved first.
+   */
+  async function addPictures<T>(
+    pictures: T[],
+    store: (document: string, picture: T) => Promise<string>,
+    at?: number,
+  ) {
+    if (!host.documentPath()) {
+      host.notify("Save the document first: pictures go in an images folder beside it.");
+      if (!(await host.save())) return;
+    }
+    const document = host.documentPath()!;
+    const { state } = view();
+    const selection = state.selection.main;
+    const from = at === undefined ? selection.from : dropPosition(state, at);
+    const to = at === undefined ? selection.to : from;
+    const markdown = host.isMarkdown();
+    const mode = markdown ? "markup" : await backend.modeAt(state.doc.toString(), from);
+    if (mode === "math") {
+      return host.notify("A picture cannot go inside an equation. Move outside it first.", true);
+    }
+    const inCode = mode === "code";
+    const pieces: Piece[] = [];
+    const problems: string[] = [];
+    for (const picture of pictures) {
+      try {
+        pieces.push(await pieceFor(await store(document, picture), inCode));
+      } catch (error) {
+        problems.push(String(error));
+      }
+    }
+    // Positions are only good for the text they were read from.
+    if (pieces.length && view().state.doc === state.doc) {
+      view().dispatch(insertPictures(state, from, to, pieces, { markdown, inCode }), {
+        scrollIntoView: true,
+        userEvent: "input.paste",
+      });
+      view().focus();
+    }
+    if (problems.length) host.notify(problems.join(" "), true);
+  }
+
+  const base64 = (file: File) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+
+  const pastePictures = EditorView.domEventHandlers({
+    paste(event) {
+      const data = event.clipboardData;
+      if (!data || !takesPictures()) return false;
+      const files = [...data.files].filter(
+        (f) => f.type.startsWith("image/") || isPicture(f.name),
+      );
+      const names = files.map((f) => f.name);
+      if (!isPicturePaste(data.getData("text/plain"), names)) return false;
+      event.preventDefault();
+      const now = new Date();
+      void host.exclusive(() =>
+        addPictures(files, async (document, file) =>
+          backend.saveImage(document, pastedName(file.name, file.type, now), await base64(file)),
+        ).catch((error) => host.notify(String(error), true)),
+      );
+      return true;
+    },
+  });
+
+  /**
+   * Insert the picture files among those dropped on the window at `x`, `y`,
+   * and return the others, which are to be opened.
+   */
+  async function dropFiles(paths: string[], x: number, y: number): Promise<string[]> {
+    const pictures = paths.filter(isPicture);
+    if (!pictures.length || !takesPictures()) return paths;
+    const target = document.elementFromPoint(x, y);
+    const over = target && view().dom.contains(target) ? view().posAtCoords({ x, y }) : null;
+    // Dropped elsewhere, such as on the preview, they go at the cursor.
+    await addPictures(pictures, backend.importImage, over ?? undefined);
+    return paths.filter((p) => !isPicture(p));
+  }
+
   // ------------------------------------------------------------ Markdown
 
   async function pasteMarkdown() {
@@ -609,5 +736,5 @@ export function insertCommands(host: Host) {
     },
   }));
 
-  return { actions, keymap };
+  return { actions, keymap, pastePictures, dropFiles };
 }
