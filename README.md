@@ -574,6 +574,11 @@ change the branch name in the file if yours differs. Installers are attached to
 each run as artifacts, unsigned. Private repositories use up Actions minutes,
 and macOS and Windows minutes cost more than Linux ones.
 
+The Windows job also attaches `typstview.exe` by itself, as
+`TypstView-windows-x64-portable`. It runs without installing, but needs the
+WebView2 runtime (part of Windows 11), and keeps its settings and recovery copies
+in your user profile, not beside the program.
+
 A passing job shows that the code compiles, tests pass and installers are
 produced. It does not launch the app, so the interface still needs checking by
 hand on each platform.

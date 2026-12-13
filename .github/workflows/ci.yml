@@ -81,3 +81,11 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/rpm/*.rpm
             src-tauri/target/release/bundle/appimage/*.AppImage
+
+      # The program by itself, to run without installing. It needs WebView2.
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: TypstView-${{ matrix.name }}-portable
+          if-no-files-found: error
+          path: src-tauri/target/release/typstview.exe
