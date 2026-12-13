@@ -131,6 +131,9 @@ export interface NewEntry {
 export type Mode = "markup" | "math" | "code";
 
 export const backend = {
+  /** Run an R Markdown file's code; `false` if it was stopped. */
+  runR: (path: string, text: string) => invoke<boolean>("run_r", { path, text }),
+  stopR: () => invoke<void>("stop_r"),
   /** Gray out these items of the macOS menu bar, and enable the rest. */
   setMenuDisabled: (disabled: string[]) => invoke<void>("set_menu_disabled", { disabled }),
   complete: (path: string | null, text: string, offset: number, explicit: boolean) =>

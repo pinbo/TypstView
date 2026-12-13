@@ -1,0 +1,24 @@
+---
+title: "Fuel economy"
+date: "`r format(Sys.Date(), '%B %Y')`"
+---
+
+```{r setup, include=FALSE}
+fit <- lm(mpg ~ wt, data = mtcars)
+```
+
+The data has `r nrow(mtcars)` cars. Each extra 1000 lb costs about
+`r round(-coef(fit)[["wt"]], 1)` miles per gallon, with $R^2 = `r round(summary(fit)$r.squared, 2)`$.
+
+## The first rows
+
+```{r, echo=FALSE}
+knitr::kable(head(mtcars[, 1:6], 4))
+```
+
+## Weight and mileage
+
+```{r, fig.cap="Heavier cars go less far.", fig.height=3.5}
+plot(mpg ~ wt, data = mtcars)
+abline(fit)
+```

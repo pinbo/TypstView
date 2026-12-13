@@ -14,6 +14,7 @@ mod latex;
 mod link;
 pub mod markdown;
 pub mod project;
+mod rmarkdown;
 pub mod to_markdown;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -27,7 +28,7 @@ use constructs::{Construct, Detection};
 use engine::{CompileOutput, Engine};
 use export::{Format, Outcome};
 use ide::{Completions, Hover, SymbolEntry};
-use tauri::State;
+use tauri::{Manager, State};
 
 /// The compiler is created on first use because scanning system fonts takes a
 /// moment, and kept so later compiles are incremental.
@@ -123,6 +124,37 @@ async fn export_document(
         }
         Err(diagnostics) => Ok(Outcome::Failed { diagnostics }),
     }
+}
+
+/// Run the code of an R Markdown file. What it gives, including an error in the
+/// code, shows in the next compile. `false` if it was stopped.
+#[tauri::command]
+async fn run_r(
+    compiler: State<'_, Compiler>,
+    running: State<'_, rmarkdown::Running>,
+    path: PathBuf,
+    text: String,
+) -> Result<bool, String> {
+    let running = running.inner().clone();
+    // Without the compiler's lock, so that typing and preview go on meanwhile.
+    let file = path.clone();
+    let ran = tauri::async_runtime::spawn_blocking(move || rmarkdown::run(&file, &text, &running))
+        .await
+        .map_err(|e| format!("running R failed: {e}"))??;
+    match ran {
+        rmarkdown::Ran::Stopped => Ok(false),
+        rmarkdown::Ran::Finished(result) => {
+            compiler
+                .run(move |engine| engine.store_r(&path, result))
+                .await?;
+            Ok(true)
+        }
+    }
+}
+
+#[tauri::command]
+fn stop_r(running: State<'_, rmarkdown::Running>) {
+    running.stop();
 }
 
 #[tauri::command]
@@ -291,6 +323,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(compiler.clone())
+        .manage(rmarkdown::Running::default())
         .setup(move |_app| {
             // Warm up the compiler while the window loads.
             let compiler = compiler.clone();
@@ -322,7 +355,9 @@ pub fn run() {
             add_bibliography_entry,
             document_relative_path,
             import_image,
-            save_image
+            save_image,
+            run_r,
+            stop_r
         ]);
 
     // macOS needs a menu bar. Windows and Linux use the in-window toolbar.
@@ -330,6 +365,11 @@ pub fn run() {
     let builder = builder.menu(menu::build).on_menu_event(menu::forward);
 
     builder
-        .run(tauri::generate_context!())
-        .expect("failed to start TypstView");
+        .build(tauri::generate_context!())
+        .expect("failed to start TypstView")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<rmarkdown::Running>().stop();
+            }
+        });
 }

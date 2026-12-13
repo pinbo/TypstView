@@ -41,6 +41,8 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &item("export-html", "Export HTML…", None)?,
             &item("export-markdown", "Export GitHub Markdown…", None)?,
             &line()?,
+            &item("run-r", "Run or Stop R Code", Some("CmdOrCtrl+Shift+K"))?,
+            &line()?,
             &item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?,
         ],
     )?;

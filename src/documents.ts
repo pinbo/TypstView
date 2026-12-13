@@ -74,7 +74,10 @@ export function tabLabels(open: Named[]): string[] {
 // ---------------------------------------------------------------- Markdown
 
 /** Whether a file is Markdown, going by its name. The backend agrees. */
-export const isMarkdown = (path: string | null) => /\.(md|markdown)$/i.test(path ?? "");
+export const isMarkdown = (path: string | null) => /\.(md|markdown|rmd)$/i.test(path ?? "");
+
+/** Markdown with R code, which can be run. */
+export const isRMarkdown = (path: string | null) => /\.rmd$/i.test(path ?? "");
 
 /** Commands that write or need Typst. */
 const TYPST_ONLY = new Set([
@@ -96,7 +99,15 @@ const TYPST_ONLY = new Set([
 export const unavailableInMarkdown = (action: string) =>
   TYPST_ONLY.has(action) || action.startsWith("snippet-");
 
-/** Every command that can be unavailable, snippets aside. */
+/** Whether a command cannot be used on the file at `path`. */
+export function unavailableFor(path: string | null, action: string): boolean {
+  if (action === "run-r") return !isRMarkdown(path);
+  // The GitHub copy would not have the results of the R code.
+  if (action === "export-markdown") return isRMarkdown(path);
+  return isMarkdown(path) && unavailableInMarkdown(action);
+}
+
+/** The commands for Typst files only, snippets aside. */
 export const TYPST_ONLY_ACTIONS: readonly string[] = [...TYPST_ONLY];
 
 // ---------------------------------------------------------------- Session

@@ -20,6 +20,7 @@ This is a first version. It has been **run only on macOS (Apple Silicon)**. See
 - Several files open at once, in [tabs](#tabs).
 - [Markdown files](#markdown-files), with Markdown formatting commands and a
   preview.
+- [R Markdown files](#r-markdown-files), run with the R on your computer.
 - New, open, save, save as, drag and drop, and `typstview file.typ` on the command line.
 - Pasting or dropping a picture adds it to the document (see [Pictures](#pictures)).
 - New projects with a Git repository (see [Projects](#projects)).
@@ -308,6 +309,42 @@ understand Typst math.
 - *Paste Markdown as Typst* still keeps math as written, so Typst documents do not
   come to depend on the package.
 
+## R Markdown files
+
+A tab whose file ends in `.Rmd` edits R Markdown. It is a
+[Markdown file](#markdown-files), plus R code that you can run. Try
+`samples/report.Rmd`.
+
+**You need** [R](https://cran.r-project.org) and its `knitr` package
+(`install.packages("knitr")` in R). Pandoc, the `rmarkdown` package and LaTeX
+are **not** needed.
+
+- **Run R** (Mod+Shift+K) runs the file's chunks and inline `` `r x` `` code
+  from top to bottom, in a new R session, in the file's folder. What they print
+  and plot takes their place in the preview and in PDF, PNG and SVG export.
+  The text in the editor is run, saved or not. **Stop R** ends a long run.
+- **Nothing runs until you press it.** R code can read, change and delete your
+  files, so run only files you trust. Your `.Rprofile` is read, as usual.
+- You can go on editing the text; results are kept, and match the code that made
+  them. A chunk or inline code you change shows as code until the next run, and
+  a warning says how many there are. Results that depend on changed code are not
+  updated until then.
+- Export does not run R: it has what the preview shows. Results are forgotten
+  when the app closes.
+- A mistake in R stops the run. It is listed with its chunk, and the earlier
+  results stay.
+- Chunk options are `knitr`'s, such as `echo`, `include`, `eval`, `fig.width`
+  and `fig.cap`. Plots are PNG, 7 by 5 inches unless a chunk says otherwise.
+- `title`, `author`, `date` and `params` in the front matter work. `output:` and
+  its options are ignored, so themes, `toc` and templates have no effect.
+- What the `rmarkdown` package adds is not there: HTML widgets, `bookdown`
+  references, citations and code in other places of the front matter. Tables
+  work as Markdown, such as from `knitr::kable`.
+- `typ` blocks still run as Typst. **GitHub Markdown export** is not available
+  for `.Rmd` files.
+- R is looked for on the `PATH` and in the usual install folders. To use another,
+  set `TYPSTVIEW_RSCRIPT` to the path of `Rscript`.
+
 ## Projects
 
 **New Project** (File → New Project… on macOS, Mod+Shift+N) asks for a name and
@@ -547,6 +584,7 @@ hand on each platform.
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab |
 | Next / previous tab, also | Cmd+Shift+] / [ on macOS; Ctrl+PageDown / PageUp elsewhere |
 | Export PDF | Mod+E |
+| Run or stop R code | Mod+Shift+K |
 | Editor only / Split / Preview only | Mod+1 / Mod+2 / Mod+3 |
 | Toggle line wrapping | Alt/Option+Z |
 | Zoom in / out / fit | Mod+= / Mod+- / Mod+0 |
@@ -644,6 +682,11 @@ Checked on macOS 26.7.3, arm64, with only the Command Line Tools installed.
   packaged build that exported a file using code, tables, lists and math. The
   result has not been viewed on GitHub, and the menu item and save dialog have
   not been tried by hand.
+- **R Markdown:** automated tests, one of which (`cargo test -- --ignored`,
+  needing R and `knitr`) runs real code, checked on macOS with R 4.4.2 and
+  knitr 1.51. CI does not run that one. The **Run R** button and menu item have
+  not been tried in the real app window, and R has not been tried on Windows or
+  Linux.
 - **Not yet checked by hand in the real app:** native file and message dialogs,
   the macOS menu and shortcuts, the close and quit prompt, drag and drop, saving
   and PDF export through the UI, package download, and installing from the

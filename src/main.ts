@@ -13,6 +13,7 @@ import {
   type DocumentState,
   fromDisk,
   isMarkdown,
+  isRMarkdown,
   type Named,
   nameOf,
   nextUntitled,
@@ -20,7 +21,7 @@ import {
   tabLabels,
   toDisk,
   TYPST_ONLY_ACTIONS,
-  unavailableInMarkdown,
+  unavailableFor,
 } from "./documents";
 import { Editor, type EditorSnapshot } from "./editor";
 import { exportAs, type ExportKind } from "./export";
@@ -412,10 +413,11 @@ async function confirmDiscard(): Promise<boolean> {
 }
 
 const MARKDOWN_FILTER = { name: "Markdown", extensions: ["md", "markdown"] };
+const RMARKDOWN_FILTER = { name: "R Markdown", extensions: ["Rmd", "rmd"] };
 
 const TYPST_FILTERS = [
   { name: "Typst", extensions: ["typ"] },
-  { name: "Text files", extensions: ["typ", "txt", "md", "bib", "yml", "yaml", "toml", "json", "csv"] },
+  { name: "Text files", extensions: ["typ", "txt", "md", "Rmd", "rmd", "bib", "yml", "yaml", "toml", "json", "csv"] },
   { name: "All files", extensions: ["*"] },
 ];
 
@@ -471,7 +473,11 @@ async function saveDocument(): Promise<boolean> {
 async function saveDocumentAs(): Promise<boolean> {
   const path = await save({
     // The first filter decides the extension a bare name gets.
-    filters: isMarkdown(documentPath()) ? [MARKDOWN_FILTER, ...TYPST_FILTERS] : TYPST_FILTERS,
+    filters: isRMarkdown(documentPath())
+      ? [RMARKDOWN_FILTER, ...TYPST_FILTERS]
+      : isMarkdown(documentPath())
+        ? [MARKDOWN_FILTER, ...TYPST_FILTERS]
+        : TYPST_FILTERS,
     defaultPath: active.state.path ?? "untitled.typ",
   });
   return path ? writeTo(path) : false;
@@ -498,6 +504,7 @@ async function writeTo(path: string): Promise<boolean> {
   }
   const moved = tab.path !== path;
   const wasMarkdown = isMarkdown(tab.path);
+  const wasRMarkdown = isRMarkdown(tab.path);
   Object.assign(tab.state, { path, savedText: text, diskText: raw });
   Object.assign(tab, { path, untitled: 0 });
   shownTitle = "";
@@ -506,8 +513,10 @@ async function writeTo(path: string): Promise<boolean> {
   notify(`Saved ${baseName(path)}`);
   if (wasMarkdown !== isMarkdown(path)) {
     editor.setMarkdown(isMarkdown(path));
-    showAvailable();
     requestHighlight();
+  }
+  if (wasMarkdown !== isMarkdown(path) || wasRMarkdown !== isRMarkdown(path)) {
+    showAvailable();
   }
   if (moved) {
     // Relative includes and images now resolve against the new folder.
@@ -591,29 +600,61 @@ $("divider").addEventListener("pointerdown", (down) => {
 
 // ---------------------------------------------------------------- Availability
 
-let shownMarkdown: boolean | null = null;
+let shownKind: string | null = null;
 
 /** Gray out what the front tab's kind of file cannot do. */
 function showAvailable() {
-  const markdown = isMarkdown(documentPath());
-  if (markdown === shownMarkdown) return;
-  shownMarkdown = markdown;
+  const path = documentPath();
+  const markdown = isMarkdown(path);
+  const kind = isRMarkdown(path) ? "rmarkdown" : markdown ? "markdown" : "typst";
+  if (kind === shownKind) return;
+  shownKind = kind;
+  $("run-r").hidden = kind !== "rmarkdown";
   const disabled: string[] = [];
   const controls = document.querySelectorAll<HTMLButtonElement | HTMLOptionElement>(
     "button[data-action], select.menu option[value]",
   );
   for (const control of controls) {
     const action = control.dataset.action ?? control.value;
-    const off = markdown && unavailableInMarkdown(action);
+    const off = unavailableFor(path, action);
     control.disabled = off;
     control.dataset.title ??= control.title;
-    control.title = off ? "Not available in Markdown files" : control.dataset.title;
+    control.title = off ? "Not available in this kind of file" : control.dataset.title;
     if (off) disabled.push(action);
   }
   // The macOS menu bar has the same commands.
-  backend.setMenuDisabled(markdown ? [...TYPST_ONLY_ACTIONS, ...disabled] : []).catch((error) => {
+  // It is not among the controls when the menu bar alone has it.
+  const off = [...(markdown ? TYPST_ONLY_ACTIONS : []), ...disabled];
+  backend.setMenuDisabled(off).catch((error) => {
     notify(`Could not update the menus: ${error}`, true);
   });
+}
+
+// ---------------------------------------------------------------- R
+
+let runningR = false;
+
+/** Run the front file's R code, or stop the run that is going. */
+async function runR() {
+  if (runningR) return backend.stopR();
+  const path = documentPath();
+  if (!path || !isRMarkdown(path)) return;
+  runningR = true;
+  $("run-r").textContent = "Stop R";
+  notify("Running R…");
+  // The message stays while R works.
+  clearTimeout(messageTimer);
+  try {
+    const finished = await backend.runR(path, editor.text);
+    notify(finished ? "R finished" : "R stopped");
+  } catch (error) {
+    notify("R was not run", true);
+    await showError("Could not run R", error);
+  } finally {
+    runningR = false;
+    $("run-r").textContent = "Run R";
+    requestCompile();
+  }
 }
 
 // ---------------------------------------------------------------- Commands
@@ -646,6 +687,7 @@ const actions: Record<string, () => void> = {
   "export-markdown": () => void exclusive(() => exportDocument("markdown")),
   "export-html": () => void exclusive(() => exportDocument("html")),
   close: () => void appWindow.close(),
+  "run-r": () => void runR(),
   "close-tab": () => requestClose(active),
   "next-tab": () => switchBy(1),
   "previous-tab": () => switchBy(-1),
@@ -661,8 +703,8 @@ const actions: Record<string, () => void> = {
 /** While a window is open, only closing the app is allowed through. */
 function perform(action: string) {
   if (action !== "close" && isDialogOpen()) return;
-  if (isMarkdown(documentPath()) && unavailableInMarkdown(action)) {
-    return notify("Not available in Markdown files");
+  if (unavailableFor(documentPath(), action)) {
+    return notify("Not available in this kind of file");
   }
   actions[action]?.();
 }
@@ -691,6 +733,7 @@ function shortcutFor(event: KeyboardEvent): string | null {
   const key = event.key.toLowerCase();
   if (event.shiftKey && key === "s") return "save-as";
   if (event.shiftKey && key === "n") return "new-project";
+  if (event.shiftKey && key === "k") return "run-r";
   const plain: Record<string, string> = {
     n: "new",
     o: "open",

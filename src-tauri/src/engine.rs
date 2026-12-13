@@ -15,6 +15,7 @@ use crate::front_matter;
 use crate::github;
 use crate::latex;
 use crate::markdown::{self, Dialect, Equation};
+use crate::rmarkdown;
 use crate::to_markdown::{self, Markdown};
 use serde::Serialize;
 use typst::diag::{FileError, FileResult, Severity, SourceDiagnostic};
@@ -74,6 +75,8 @@ struct Loader {
     /// Set while compiling a Markdown file. Its equations may run code, which
     /// must not bring in other packages or reach files besides local images.
     restricted: bool,
+    /// Plots made by the R code of an R Markdown file, which are not on disk.
+    figures: HashMap<String, Bytes>,
 }
 
 /// What a Markdown file's compile may load besides itself.
@@ -102,6 +105,9 @@ impl FileLoader for Loader {
         }
         if self.restricted && !allowed_for_markdown(id) {
             return Err(FileError::AccessDenied);
+        }
+        if let Some(figure) = self.figures.get(id.vpath().get_without_slash()) {
+            return Ok(figure.clone());
         }
         match id.root() {
             VirtualRoot::Project => match &self.root {
@@ -132,6 +138,8 @@ pub struct Engine {
     settings: HashMap<String, Result<(), String>>,
     /// When the math package could not be loaded, and why.
     math_failed: Option<(Instant, String)>,
+    /// What the last run of each R Markdown file's code gave.
+    r_results: HashMap<PathBuf, rmarkdown::Results>,
 }
 
 /// An equation's text, whether it is on its own line, and a syntax.
@@ -169,7 +177,7 @@ impl World for Engine {
 pub fn is_markdown(path: Option<&Path>) -> bool {
     path.and_then(Path::extension).is_some_and(|extension| {
         extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
-    })
+    }) || rmarkdown::is_rmarkdown(path)
 }
 
 /// One compile error or warning, ready for display.
@@ -245,6 +253,7 @@ impl Engine {
             text: String::new(),
             packages,
             restricted: false,
+            figures: HashMap::new(),
         };
 
         Self {
@@ -257,6 +266,7 @@ impl Engine {
             equations: HashMap::new(),
             settings: HashMap::new(),
             math_failed: None,
+            r_results: HashMap::new(),
         }
     }
 
@@ -339,6 +349,15 @@ impl Engine {
         document.ok_or(diagnostics)
     }
 
+    /// Keep what running an R Markdown file's code gave.
+    pub(crate) fn store_r(
+        &mut self,
+        path: &Path,
+        run: Result<rmarkdown::Results, rmarkdown::Failure>,
+    ) {
+        self.r_results.entry(path.to_path_buf()).or_default().update(run);
+    }
+
     /// Lay out the open file: Typst as it is, and Markdown converted to Typst.
     fn compile_paged(
         &mut self,
@@ -349,6 +368,14 @@ impl Engine {
             self.set_document(path, text);
             return self.run();
         }
+        let results = path.and_then(|p| self.r_results.get(p));
+        let (text, from_r) = if rmarkdown::is_rmarkdown(path) {
+            rmarkdown::compose(&text, results)
+        } else {
+            (text, Vec::new())
+        };
+        let figures = results.map(|r| r.figures.clone()).unwrap_or_default();
+        self.files.loader_mut().figures = figures;
         let (document, mut diagnostics) = self.compile_markdown(path, &text);
         // Positions would refer to the converted text, which nobody sees.
         for d in &mut diagnostics {
@@ -356,6 +383,8 @@ impl Engine {
                 (d.line, d.column, d.from, d.to) = (None, None, None, None);
             }
         }
+        // These point into the file as written, and come first.
+        diagnostics.splice(0..0, from_r);
         (document, diagnostics)
     }
 
