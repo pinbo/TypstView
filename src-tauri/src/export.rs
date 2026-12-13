@@ -9,6 +9,7 @@ use typst_layout::PagedDocument;
 
 use crate::engine::Diagnostic;
 use crate::files;
+use crate::rmarkdown;
 use crate::to_markdown::Markdown;
 
 /// Larger images than this (about 400 MB in memory) are refused.
@@ -117,8 +118,12 @@ pub fn write(
     })
 }
 
-/// The folder for the images of the Markdown file `target`.
-pub fn assets_folder(target: &Path) -> String {
+/// The folder for the images of the Markdown file `target`, made from
+/// `source`. R Markdown's plots go in `images`, where pasted pictures also are.
+pub fn assets_folder(source: Option<&Path>, target: &Path) -> String {
+    if rmarkdown::is_rmarkdown(source) {
+        return "images".into();
+    }
     let stem = target.file_stem().unwrap_or_default().to_string_lossy();
     format!("{stem}_files")
 }
@@ -133,7 +138,7 @@ pub fn write_markdown(
     overwrite: bool,
     warnings: Vec<Diagnostic>,
 ) -> Result<Outcome, String> {
-    let folder = assets_folder(target);
+    let folder = assets_folder(source, target);
     let directory = target.with_file_name(&folder);
     let assets: Vec<(PathBuf, String, &[u8])> = markdown
         .assets

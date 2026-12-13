@@ -81,12 +81,13 @@ async fn export_document(
 ) -> Result<Outcome, String> {
     if matches!(format, Format::Markdown) {
         let source = path.clone();
-        let folder = export::assets_folder(&target);
+        let folder = export::assets_folder(path.as_deref(), &target);
+        let name = target.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let result = compiler
             .run(move |engine| {
                 let path = source.as_deref();
                 if engine::is_markdown(path) {
-                    engine.github_markdown(path, &text, &folder)
+                    engine.github_markdown(path, &text, &folder, &name)
                 } else {
                     engine.markdown(path, text, &folder)
                 }

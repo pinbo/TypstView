@@ -102,8 +102,6 @@ export const unavailableInMarkdown = (action: string) =>
 /** Whether a command cannot be used on the file at `path`. */
 export function unavailableFor(path: string | null, action: string): boolean {
   if (action === "run-r") return !isRMarkdown(path);
-  // The GitHub copy would not have the results of the R code.
-  if (action === "export-markdown") return isRMarkdown(path);
   return isMarkdown(path) && unavailableInMarkdown(action);
 }
 

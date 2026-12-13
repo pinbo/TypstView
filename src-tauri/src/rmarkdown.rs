@@ -21,6 +21,7 @@ use typst::foundations::Bytes;
 
 use crate::engine::Diagnostic;
 use crate::markdown;
+use crate::to_markdown::{self, Markdown};
 
 /// The folder, which exists only in memory, that plots are read from.
 pub const FIGURES: &str = "__typstview_r__";
@@ -214,6 +215,8 @@ pub struct Results {
     outputs: HashMap<Key, String>,
     /// Plots, by the path the Markdown names them with.
     pub figures: HashMap<String, Bytes>,
+    /// The file name `knitr` gave each plot.
+    names: HashMap<String, String>,
     /// Why the last run stopped, and the code it stopped in.
     failure: Option<Failure>,
 }
@@ -225,6 +228,41 @@ pub struct Failure {
 }
 
 impl Results {
+    /// Whether any code has a result.
+    pub fn has_outputs(&self) -> bool {
+        !self.outputs.is_empty()
+    }
+
+    /// Make an exported copy's plots files in `folder`, which is beside it.
+    /// Their names begin with `prefix`, the copy's own name, so that documents
+    /// sharing the folder keep their plots apart.
+    pub fn export_figures(&self, markdown: &mut Markdown, folder: &str, prefix: &str) {
+        let plain = |name: &str| -> String {
+            let kept = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-' | '_');
+            name.chars().map(|c| if kept(c) { c } else { '-' }).collect()
+        };
+        let mut used: Vec<&String> = self
+            .figures
+            .keys()
+            .filter(|stored| markdown.text.contains(*stored))
+            .collect();
+        used.sort();
+        for stored in used {
+            let original = self.names.get(stored).map_or(stored.as_str(), String::as_str);
+            let mut name = plain(&format!("{prefix}-{original}"));
+            let mut count = 1;
+            while markdown.assets.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+                count += 1;
+                name = plain(&format!("{prefix}-{count}-{original}"));
+            }
+            let link = to_markdown::encode_url(&format!("{folder}/{name}"));
+            markdown.text = markdown.text.replace(stored, &link);
+            markdown
+                .assets
+                .push((name, self.figures[stored].to_vec()));
+        }
+    }
+
     /// Take in a new run. A failed one keeps the earlier results.
     pub fn update(&mut self, run: Result<Results, Failure>) {
         match run {
@@ -232,6 +270,46 @@ impl Results {
             Err(failure) => self.failure = Some(failure),
         }
     }
+}
+
+/// `text` without the front matter it begins with, for an exported copy: its
+/// title, author and date are by then in the text.
+pub fn without_front_matter(text: &str) -> &str {
+    let mut parser = Parser::new_ext(text, markdown::options()).into_offset_iter();
+    match parser.next() {
+        Some((Event::Start(Tag::MetadataBlock(_)), range)) if range.start == 0 => {
+            text[range.end..].trim_start_matches('\n')
+        }
+        _ => text,
+    }
+}
+
+/// `text` with each run of blank lines made one, as chunks that show nothing
+/// leave several. Fenced code stays as it is.
+pub fn tidy(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // The run of backticks or tildes that opened the block we are in.
+    let mut fence: Option<String> = None;
+    let mut blank = false;
+    for line in text.split_inclusive('\n') {
+        let start = line.trim_start_matches([' ', '>']);
+        let mark = start.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run: String = mark.map_or(String::new(), |m| {
+            start.chars().take_while(|&c| c == m).collect()
+        });
+        match &fence {
+            Some(open) if run.starts_with(open.as_str()) && start.trim() == run => fence = None,
+            Some(_) => {}
+            None if run.len() >= 3 => fence = Some(run),
+            None => {}
+        }
+        let empty = fence.is_none() && line.trim().is_empty();
+        if !(empty && blank) {
+            out.push_str(line);
+        }
+        blank = empty;
+    }
+    out
 }
 
 /// The Markdown to show for a file: its text with the results of its code in
@@ -611,6 +689,11 @@ fn run_with(
 
     let knitted = read("out.md").ok_or("R wrote no result")?;
     let (figures, names) = read_figures(&work.0)?;
+    let original = names
+        .iter()
+        .filter(|(written, _)| !written.contains("%20"))
+        .map(|(written, stored)| (stored.clone(), written["figure/".len()..].to_string()))
+        .collect();
     let mut outputs = HashMap::new();
     for (index, piece) in found.pieces.into_iter().enumerate() {
         let (open, close) = marker(index);
@@ -630,6 +713,7 @@ fn run_with(
     Ok(Ran::Finished(Ok(Results {
         outputs,
         figures,
+        names: original,
         failure: None,
     })))
 }
@@ -743,6 +827,12 @@ mod tests {
     }
 
     #[test]
+    fn tidies_blank_lines_outside_code() {
+        let text = "a\n\n\n\nb\n\n```\n1\n\n\n2\n```\n\n\nc\n";
+        assert_eq!(tidy(text), "a\n\nb\n\n```\n1\n\n\n2\n```\n\nc\n");
+    }
+
+    #[test]
     fn points_at_the_chunk_that_failed() {
         let mut results = Results::default();
         results.update(Err(Failure {
@@ -783,6 +873,24 @@ mod tests {
         let output = engine.compile(Some(&path), source.clone(), &[]);
         assert!(output.pages.is_some(), "{:?}", output.diagnostics);
         assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+
+        let target = folder.join("report.md");
+        let images = crate::export::assets_folder(Some(&path), &target);
+        let (markdown, warnings) = engine
+            .github_markdown(Some(&path), &source, &images, "report")
+            .unwrap();
+        let warnings = crate::export::markdown_warnings(warnings, &markdown.notes);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let text = &markdown.text;
+        assert!(text.starts_with("# Report"), "{text}");
+        assert!(text.contains("](images/report-unnamed-chunk-"), "{text}");
+        assert!(text.contains("](images/report-my-plot-1.png"), "{text}");
+        assert!(!text.contains(FIGURES), "{text}");
+        crate::export::write_markdown(Some(&path), &target, &markdown, false, warnings).unwrap();
+        assert_eq!(markdown.assets.len(), 2);
+        for (name, _) in &markdown.assets {
+            assert!(folder.join("images").join(name).is_file(), "{name}");
+        }
 
         let bad = source.replace("sum(x)", "stop('boom')");
         let Ok(Ran::Finished(Err(failure))) = run(&path, &bad, &running) else {

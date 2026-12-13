@@ -340,8 +340,14 @@ are **not** needed.
 - What the `rmarkdown` package adds is not there: HTML widgets, `bookdown`
   references, citations and code in other places of the front matter. Tables
   work as Markdown, such as from `knitr::kable`.
-- `typ` blocks still run as Typst. **GitHub Markdown export** is not available
-  for `.Rmd` files.
+- `typ` blocks still run as Typst.
+- **Export as… → GitHub Markdown** saves `name.md` with R's results in place of
+  its code, and plots as files in an `images` folder beside it, named
+  `name-<chunk>-1.png`. The front matter is left out; the title, author and date
+  are at the top of the text. It does not run R: press **Run R** first. Links to
+  your own pictures are not changed, so save it in the same folder to keep them.
+  Otherwise it is [exported for GitHub](#export-for-github) like any Markdown
+  file.
 - R is looked for on the `PATH` and in the usual install folders. To use another,
   set `TYPSTVIEW_RSCRIPT` to the path of `Rscript`.
 

@@ -680,8 +680,33 @@ impl Engine {
         path: Option<&Path>,
         text: &str,
         assets_folder: &str,
+        name: &str,
     ) -> Result<(Markdown, Vec<Diagnostic>), Vec<Diagnostic>> {
-        github::export(self, path, text, assets_folder)
+        if !rmarkdown::is_rmarkdown(path) {
+            self.files.loader_mut().figures.clear();
+            return github::export(self, path, text, assets_folder);
+        }
+        // R is not run here: the copy has what the preview shows.
+        let results = path.and_then(|p| self.r_results.get(p));
+        let (composed, mut from_r) = rmarkdown::compose(text, results);
+        if !results.is_some_and(rmarkdown::Results::has_outputs) && !from_r.is_empty() {
+            for d in &mut from_r {
+                d.severity = "error";
+            }
+            return Err(from_r);
+        }
+        let figures = results.map(|r| r.figures.clone()).unwrap_or_default();
+        self.files.loader_mut().figures = figures;
+        let (mut markdown, mut warnings) = github::export(self, path, &composed, assets_folder)?;
+        markdown.text = rmarkdown::tidy(rmarkdown::without_front_matter(&markdown.text));
+        if let Some(results) = path.and_then(|p| self.r_results.get(p)) {
+            results.export_figures(&mut markdown, assets_folder, name);
+        }
+        for mut d in from_r {
+            d.severity = "warning";
+            warnings.push(d);
+        }
+        Ok((markdown, warnings))
     }
 
     /// The HTML tree of what was converted from a Markdown file, within the
